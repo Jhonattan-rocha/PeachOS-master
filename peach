@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# =============================================================================
+# peach — CLI de desenvolvimento do PeachOS
+# -----------------------------------------------------------------------------
+# Toda a toolchain (cross-compiler i686-elf, nasm, qemu, mtools, gdb...) vive
+# na imagem Docker `peachos-dev`; nada é instalado no seu sistema. Este script
+# só repassa comandos para dentro do container, com o repositório montado em
+# /work e rodando com o seu usuário (os arquivos gerados continuam seus).
+#
+# Uso: ./peach <comando> [args]
+# =============================================================================
+set -euo pipefail
+
+IMAGE="${PEACHOS_IMAGE:-peachos-dev:latest}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+usage() {
+    cat <<'EOF'
+Uso: ./peach <comando> [args]
+
+Build e execução
+  build          compila kernel, programas e a imagem de disco (build/os.img)
+  run            executa no QEMU com a tela no terminal (curses)
+                 sair: Esc depois 2 → "quit" no monitor, ou Alt+2
+  serial         executa só com o console serial no terminal
+                 sair: Ctrl+A depois X
+  vnc            executa com servidor VNC em localhost:5900
+  debug          QEMU pausado + GDB conectado com os símbolos do kernel
+
+Qualidade
+  test           testes unitários (host, ASan/UBSan) + integração (QEMU)
+  test-unit      só os testes unitários
+  test-int       só os testes de integração
+
+Utilitários
+  image          (re)constrói a imagem Docker da toolchain
+  shell          abre um bash dentro do container
+  make <alvo>    roda `make <alvo>` dentro do container
+  clean          apaga build/
+
+Variáveis: OPT=-O0 ./peach build  (sem otimização), V=1 (comandos completos)
+EOF
+}
+
+ensure_image() {
+    if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+        echo "peach: imagem $IMAGE não encontrada; construindo (leva ~10 min na primeira vez)..."
+        build_image
+    fi
+}
+
+build_image() {
+    docker build -t "$IMAGE" "$ROOT/docker"
+}
+
+# Executa um comando no container. Usa TTY interativo só quando há terminal.
+in_container() {
+    ensure_image
+    local tty=()
+    if [ -t 0 ] && [ -t 1 ]; then
+        tty=(-it)
+    fi
+    docker run --rm "${tty[@]}" \
+        --user "$(id -u):$(id -g)" \
+        -e HOME=/tmp -e TERM="${TERM:-xterm}" \
+        -e OPT -e V \
+        -v "$ROOT":/work -w /work \
+        "${DOCKER_EXTRA[@]}" \
+        "$IMAGE" "$@"
+}
+
+DOCKER_EXTRA=()
+JOBS="$(nproc 2>/dev/null || echo 4)"
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+    build)      in_container make -j"$JOBS" all "$@" ;;
+    run)        in_container make -j"$JOBS" run ;;
+    serial)     in_container make -j"$JOBS" run-serial ;;
+    vnc)        DOCKER_EXTRA=(-p 127.0.0.1:5900:5900); in_container make -j"$JOBS" run-vnc ;;
+    debug)      in_container make -j"$JOBS" debug ;;
+    test)       in_container make -j"$JOBS" test ;;
+    test-unit)  in_container make -j"$JOBS" test-unit ;;
+    test-int)   in_container make -j"$JOBS" test-integration ;;
+    image)      build_image ;;
+    shell)      in_container bash ;;
+    make)       in_container make -j"$JOBS" "$@" ;;
+    clean)      in_container make clean ;;
+    help|-h|--help) usage ;;
+    *)          echo "peach: comando desconhecido: $cmd" >&2; usage >&2; exit 1 ;;
+esac
