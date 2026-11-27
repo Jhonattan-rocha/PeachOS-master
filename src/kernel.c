@@ -19,6 +19,7 @@
 #include "config.h"
 #include "status.h"
 #include "video/vga_virtual.h"
+#include "drivers/pic.h"
 
 vga_virtual_context_t* video = 0;
 
@@ -160,6 +161,11 @@ void kernel_main()
     // Search and initialize the disks
     disk_search_and_init();
 
+    // Remap the PICs (IRQs 0-15 -> 0x20-0x2F)
+    pic_init();
+    pic_unmask(IRQ_TIMER);
+    pic_unmask(IRQ_KEYBOARD);
+
     // Initialize the interrupt descriptor table
     idt_init();
 
@@ -187,7 +193,7 @@ void kernel_main()
     keyboard_init();
         
     struct process* process_shell = 0;
-    int res_shell = process_load_switch("0:/EXE/shell.elf", &process_shell);
+    int res_shell = process_load_switch("0:/BIN/SHELL.ELF", &process_shell);
     if (res_shell != PEACHOS_ALL_OK)
     {
         panic("Failed to load shell.elf\n");

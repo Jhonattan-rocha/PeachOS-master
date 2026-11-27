@@ -1,146 +1,211 @@
-FILES = ./build/kernel.asm.o ./build/kernel.o ./build/loader/formats/elf.o ./build/loader/formats/elfloader.o  ./build/isr80h/isr80h.o ./build/isr80h/process/process.o ./build/isr80h/heap/heap.o ./build/keyboard/keyboard.o ./build/keyboard/classic.o ./build/isr80h/io/io.o ./build/isr80h/inter_commands/inter_commands.o ./build/isr80h/misc/misc.o ./build/disk/disk.o ./build/disk/streamer.o ./build/task/process.o ./build/task/task.o ./build/task/task.asm.o ./build/task/tss.asm.o ./build/fs/pparser.o ./build/fs/file.o ./build/fs/fat/fat16.o ./build/string/string.o ./build/idt/idt.asm.o ./build/idt/idt.o ./build/memory/memory.o ./build/io/io.asm.o ./build/gdt/gdt.o ./build/gdt/gdt.asm.o ./build/memory/heap/heap.o ./build/memory/heap/kheap.o ./build/memory/paging/paging.o ./build/memory/paging/paging.asm.o ./build/video/vga_virtual.o
+# =============================================================================
+# PeachOS — sistema de build
+# -----------------------------------------------------------------------------
+# Este Makefile roda DENTRO do container Docker (use ./peach na raiz).
+#
+#   make              kernel + programas + imagem de disco (build/os.img)
+#   make kernel       build/kernel.elf (com símbolos) e build/kernel.bin
+#   make programs     programas de usuário (build/programs/*.elf)
+#   make image        build/os.img
+#   make run          QEMU com a tela VGA desenhada no terminal (curses)
+#   make run-serial   QEMU só com o console serial (-nographic)
+#   make run-vnc      QEMU com servidor VNC em :0 (porta 5900)
+#   make debug        QEMU parado esperando o GDB + GDB conectado
+#   make test         testes unitários + testes de integração
+#   make clean
+#
+# Variáveis úteis:
+#   OPT=-O0   desliga a otimização (padrão: -O2)
+#   V=1       mostra os comandos completos
+# =============================================================================
 
-INCLUDES = -I./src
-FLAGS = -g -ffreestanding -falign-jumps -falign-functions -falign-labels -falign-loops -fstrength-reduce -fomit-frame-pointer -finline-functions -Wno-unused-function -fno-builtin -Werror -Wno-unused-label -Wno-cpp -Wno-unused-parameter -nostdlib -nostartfiles -nodefaultlibs -Wall -O0 -Iinc -Werror=unused-variable
+CROSS   ?= i686-elf-
+CC      := $(CROSS)gcc
+AR      := $(CROSS)ar
+OBJCOPY := $(CROSS)objcopy
+AS      := nasm
+PYTHON  ?= python3
+QEMU    ?= qemu-system-i386
+GDB     ?= gdb
 
-all: ./bin/boot.bin ./bin/kernel.bin user_programs
-	rm -rf ./bin/os.bin
-	dd if=./bin/boot.bin >> ./bin/os.bin
-	dd if=./bin/kernel.bin >> ./bin/os.bin
-	dd if=/dev/zero bs=1048576 count=16 >> ./bin/os.bin
-	sudo mount -t vfat ./bin/os.bin ./mnt/d
-	# Copy a file over
-	sudo mkdir ./mnt/d/FILES
-	sudo mkdir ./mnt/d/EXE
-	sudo cp ./hello.txt ./mnt/d/FILES
-	sudo cp ./programs/blank/blank.elf ./mnt/d/EXE
-	sudo cp ./programs/shell/shell.elf ./mnt/d/EXE
-	sudo umount ./mnt/d
-	
-./bin/kernel.bin: $(FILES)
-	i686-elf-ld -g -relocatable $(FILES) -o ./build/kernelfull.o
-	i686-elf-gcc $(FLAGS) -T ./src/linker.ld -o ./bin/kernel.bin -ffreestanding -O0 -nostdlib ./build/kernelfull.o
+BUILD   := build
+# TEMPORÁRIO: -O0 e avisos relaxados até o código legado ser corrigido
+# (o path parser original escreve em NULL e quebra com -O2; bug F02).
+OPT     ?= -O0
 
-./bin/boot.bin: ./src/boot/boot.asm
-	nasm -f bin ./src/boot/boot.asm -o ./bin/boot.bin
+ifeq ($(V),1)
+  Q :=
+  say = @true
+else
+  Q := @
+  say = @printf '  %-7s %s\n' $(1) $(2)
+endif
 
-./build/kernel.asm.o: ./src/kernel.asm
-	nasm -f elf -g ./src/kernel.asm -o ./build/kernel.asm.o
+# -----------------------------------------------------------------------------
+# Flags
+# -----------------------------------------------------------------------------
+# -ffreestanding/-nostdlib: não existe libc no kernel.
+# -fno-pie/-fno-pic:        código em endereço fixo.
+# -fno-stack-protector:     não há __stack_chk_fail.
+# -fno-omit-frame-pointer:  backtraces legíveis no GDB.
+# -fno-tree-loop-distribute-patterns: impede o GCC de trocar o laço de
+#                           memset/memcpy por uma chamada a... memset/memcpy.
+STRICT_WARNINGS := -Wall -Wextra -Werror -Wno-unused-parameter \
+                   -Wstrict-prototypes -Wmissing-prototypes -Wshadow \
+                   -Wpointer-arith -Wwrite-strings -Wvla
+WARNINGS ?= -Wall -Wno-unused-parameter -Wno-unused-label -Wno-unused-function
 
-./build/kernel.o: ./src/kernel.c
-	i686-elf-gcc $(INCLUDES) $(FLAGS) -std=gnu99 -c ./src/kernel.c -o ./build/kernel.o
+COMMON_CFLAGS := -std=gnu11 -m32 -march=i686 -g $(OPT) \
+                 -ffreestanding -fno-builtin -nostdlib \
+                 -fno-pie -fno-pic -fno-stack-protector \
+                 -fno-omit-frame-pointer -fno-tree-loop-distribute-patterns \
+                 -fno-asynchronous-unwind-tables \
+                 $(WARNINGS) -MMD -MP
 
-./build/idt/idt.asm.o: ./src/idt/idt.asm
-	nasm -f elf -g ./src/idt/idt.asm -o ./build/idt/idt.asm.o
+KERNEL_CFLAGS := $(COMMON_CFLAGS) -Isrc -D__PEACHOS_KERNEL__
+USER_CFLAGS   := $(COMMON_CFLAGS) -Iprograms/stdlib/src
+ASFLAGS       := -f elf32 -g -F dwarf
+LDFLAGS       := -nostdlib -ffreestanding -Wl,--no-warn-rwx-segments
 
-./build/loader/formats/elf.o: ./src/loader/formats/elf.c
-	i686-elf-gcc $(INCLUDES) -I./src/loader/formats $(FLAGS) -std=gnu99 -c ./src/loader/formats/elf.c -o ./build/loader/formats/elf.o
+# -----------------------------------------------------------------------------
+# Kernel
+# -----------------------------------------------------------------------------
+KERNEL_C   := $(sort $(shell find src -name '*.c'))
+KERNEL_ASM := $(sort $(shell find src -name '*.asm' ! -path 'src/boot/*'))
+KERNEL_OBJ := $(patsubst src/%.c,$(BUILD)/kernel/%.o,$(KERNEL_C)) \
+              $(patsubst src/%.asm,$(BUILD)/kernel/%.asm.o,$(KERNEL_ASM))
 
-./build/loader/formats/elfloader.o: ./src/loader/formats/elfloader.c
-	i686-elf-gcc $(INCLUDES) -I./src/loader/formats $(FLAGS) -std=gnu99 -c ./src/loader/formats/elfloader.c -o ./build/loader/formats/elfloader.o
+KERNEL_ELF := $(BUILD)/kernel.elf
+KERNEL_BIN := $(BUILD)/kernel.bin
+BOOT_BIN   := $(BUILD)/boot.bin
+OS_IMG     := $(BUILD)/os.img
 
-./build/gdt/gdt.o: ./src/gdt/gdt.c
-	i686-elf-gcc $(INCLUDES) -I./src/gdt $(FLAGS) -std=gnu99 -c ./src/gdt/gdt.c -o ./build/gdt/gdt.o
+# -----------------------------------------------------------------------------
+# Userland: biblioteca padrão (libpeach) + programas
+# -----------------------------------------------------------------------------
+LIBC_SRC   := programs/stdlib/src
+LIBC_C     := $(sort $(shell find $(LIBC_SRC) -name '*.c'))
+LIBC_ASM   := $(sort $(shell find $(LIBC_SRC) -name '*.asm' ! -name 'start.asm'))
+LIBC_OBJ   := $(patsubst programs/%.c,$(BUILD)/programs/%.o,$(LIBC_C)) \
+              $(patsubst programs/%.asm,$(BUILD)/programs/%.asm.o,$(LIBC_ASM))
+LIBC       := $(BUILD)/programs/libpeach.a
+CRT0       := $(BUILD)/programs/stdlib/src/start.asm.o
+USER_LD    := programs/user.ld
 
-./build/gdt/gdt.asm.o: ./src/gdt/gdt.asm
-	nasm -f elf -g ./src/gdt/gdt.asm -o ./build/gdt/gdt.asm.o
+# Todo diretório em programs/ (exceto stdlib) é um programa: programs/NOME/**.c
+PROGRAMS     := $(sort $(filter-out stdlib,$(notdir $(patsubst %/,%,$(wildcard programs/*/)))))
+PROGRAM_ELFS := $(foreach p,$(PROGRAMS),$(BUILD)/programs/$(p).elf)
 
-./build/isr80h/isr80h.o: ./src/isr80h/isr80h.c
-	i686-elf-gcc $(INCLUDES) -I./src/isr80h $(FLAGS) -std=gnu99 -c ./src/isr80h/isr80h.c -o ./build/isr80h/isr80h.o
+ROOTFS_FILES := $(shell find rootfs -type f 2>/dev/null)
 
-./build/isr80h/heap/heap.o: ./src/isr80h/heap/heap.c
-	i686-elf-gcc $(INCLUDES) -I./src/isr80h -I./src/isr80h/heap $(FLAGS) -std=gnu99 -c ./src/isr80h/heap/heap.c -o ./build/isr80h/heap/heap.o
+DEPS := $(shell find $(BUILD) -name '*.d' 2>/dev/null)
 
-./build/isr80h/misc/misc.o: ./src/isr80h/misc/misc.c
-	i686-elf-gcc $(INCLUDES) -I./src/isr80h -I./src/isr80h/misc $(FLAGS) -std=gnu99 -c ./src/isr80h/misc/misc.c -o ./build/isr80h/misc/misc.o
+# -----------------------------------------------------------------------------
+# Alvos principais
+# -----------------------------------------------------------------------------
+.PHONY: all kernel programs image clean run run-serial run-vnc debug \
+        test test-unit test-integration
+.DEFAULT_GOAL := all
 
-./build/isr80h/io/io.o: ./src/isr80h/io/io.c
-	i686-elf-gcc $(INCLUDES) -I./src/isr80h -I./src/isr80h/io $(FLAGS) -std=gnu99 -c ./src/isr80h/io/io.c -o ./build/isr80h/io/io.o
+all: image
 
-./build/isr80h/inter_commands/inter_commands.o: ./src/isr80h/inter_commands/inter_commands.c
-	i686-elf-gcc $(INCLUDES) -I./src/isr80h -I./src/isr80h/inter_commands $(FLAGS) -std=gnu99 -c ./src/isr80h/inter_commands/inter_commands.c -o ./build/isr80h/inter_commands/inter_commands.o
+kernel: $(KERNEL_BIN)
 
-./build/isr80h/process/process.o: ./src/isr80h/process/process.c
-	i686-elf-gcc $(INCLUDES) -I./src/isr80h -I./src/isr80h/process $(FLAGS) -std=gnu99 -c ./src/isr80h/process/process.c -o ./build/isr80h/process/process.o
+programs: $(PROGRAM_ELFS)
 
-./build/keyboard/keyboard.o: ./src/keyboard/keyboard.c
-	i686-elf-gcc $(INCLUDES) -I./src/keyboard $(FLAGS) -std=gnu99 -c ./src/keyboard/keyboard.c -o ./build/keyboard/keyboard.o
+image: $(OS_IMG)
 
+$(OS_IMG): $(BOOT_BIN) $(KERNEL_BIN) $(PROGRAM_ELFS) $(ROOTFS_FILES) tools/mkimage.py
+	$(call say,IMAGE,$@)
+	$(Q)$(PYTHON) tools/mkimage.py --boot $(BOOT_BIN) --kernel $(KERNEL_BIN) \
+	    --rootfs rootfs --programs $(PROGRAM_ELFS) --output $@
 
-./build/keyboard/classic.o: ./src/keyboard/classic.c
-	i686-elf-gcc $(INCLUDES) -I./src/keyboard $(FLAGS) -std=gnu99 -c ./src/keyboard/classic.c -o ./build/keyboard/classic.o
+# -----------------------------------------------------------------------------
+# Regras de compilação
+# -----------------------------------------------------------------------------
+$(BOOT_BIN): src/boot/boot.asm
+	$(call say,NASM,$<)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(AS) -f bin $< -o $@
 
+$(KERNEL_ELF): $(KERNEL_OBJ) src/linker.ld
+	$(call say,LD,$@)
+	$(Q)$(CC) $(LDFLAGS) -T src/linker.ld -o $@ $(KERNEL_OBJ) -lgcc
 
-./build/idt/idt.o: ./src/idt/idt.c
-	i686-elf-gcc $(INCLUDES) -I./src/idt $(FLAGS) -std=gnu99 -c ./src/idt/idt.c -o ./build/idt/idt.o
+$(KERNEL_BIN): $(KERNEL_ELF)
+	$(call say,OBJCOPY,$@)
+	$(Q)$(OBJCOPY) -O binary $< $@
 
-./build/memory/memory.o: ./src/memory/memory.c
-	i686-elf-gcc $(INCLUDES) -I./src/memory $(FLAGS) -std=gnu99 -c ./src/memory/memory.c -o ./build/memory/memory.o
+$(BUILD)/kernel/%.o: src/%.c
+	$(call say,CC,$<)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(CC) $(KERNEL_CFLAGS) -c $< -o $@
 
+$(BUILD)/kernel/%.asm.o: src/%.asm
+	$(call say,NASM,$<)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(AS) $(ASFLAGS) $< -o $@
 
-./build/task/process.o: ./src/task/process.c
-	i686-elf-gcc $(INCLUDES) -I./src/task $(FLAGS) -std=gnu99 -c ./src/task/process.c -o ./build/task/process.o
+$(BUILD)/programs/%.o: programs/%.c
+	$(call say,CC,$<)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(CC) $(USER_CFLAGS) -c $< -o $@
 
+$(BUILD)/programs/%.asm.o: programs/%.asm
+	$(call say,NASM,$<)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(AS) $(ASFLAGS) $< -o $@
 
-./build/task/task.o: ./src/task/task.c
-	i686-elf-gcc $(INCLUDES) -I./src/task $(FLAGS) -std=gnu99 -c ./src/task/task.c -o ./build/task/task.o
+$(LIBC): $(LIBC_OBJ)
+	$(call say,AR,$@)
+	$(Q)rm -f $@
+	$(Q)$(AR) rcs $@ $^
 
-./build/task/task.asm.o: ./src/task/task.asm
-	nasm -f elf -g ./src/task/task.asm -o ./build/task/task.asm.o
+# Um bloco de regras por programa (programs/NOME → build/programs/NOME.elf)
+define PROGRAM_RULES
+$(1)_OBJ := $$(patsubst programs/%.c,$(BUILD)/programs/%.o,$$(sort $$(shell find programs/$(1) -name '*.c')))
+$(BUILD)/programs/$(1).elf: $$($(1)_OBJ) $(CRT0) $(LIBC) $(USER_LD)
+	$$(call say,LD,$$@)
+	$$(Q)$$(CC) $$(LDFLAGS) -T $(USER_LD) -o $$@ $(CRT0) $$($(1)_OBJ) $(LIBC) -lgcc
+endef
+$(foreach p,$(PROGRAMS),$(eval $(call PROGRAM_RULES,$(p))))
 
-./build/task/tss.asm.o: ./src/task/tss.asm
-	nasm -f elf -g ./src/task/tss.asm -o ./build/task/tss.asm.o
+# -----------------------------------------------------------------------------
+# Execução
+# -----------------------------------------------------------------------------
+# isa-debug-exit: o kernel pode encerrar o QEMU com um código (usado em panic
+# e nos testes). -no-reboot: um triple fault encerra em vez de reiniciar.
+QEMU_FLAGS := -m 128M -drive file=$(OS_IMG),format=raw,if=ide,index=0 \
+              -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot
 
-./build/io/io.asm.o: ./src/io/io.asm
-	nasm -f elf -g ./src/io/io.asm -o ./build/io/io.asm.o
+run: $(OS_IMG)
+	$(QEMU) $(QEMU_FLAGS) -display curses -serial file:$(BUILD)/serial.log
 
-./build/memory/heap/heap.o: ./src/memory/heap/heap.c
-	i686-elf-gcc $(INCLUDES) -I./src/memory/heap $(FLAGS) -std=gnu99 -c ./src/memory/heap/heap.c -o ./build/memory/heap/heap.o
+run-serial: $(OS_IMG)
+	$(QEMU) $(QEMU_FLAGS) -nographic
 
-./build/memory/heap/kheap.o: ./src/memory/heap/kheap.c
-	i686-elf-gcc $(INCLUDES) -I./src/memory/heap $(FLAGS) -std=gnu99 -c ./src/memory/heap/kheap.c -o ./build/memory/heap/kheap.o
+run-vnc: $(OS_IMG)
+	@echo "VNC em localhost:5900 (Ctrl+C aqui encerra)"
+	$(QEMU) $(QEMU_FLAGS) -display none -vnc 0.0.0.0:0 -serial stdio
 
-./build/memory/paging/paging.o: ./src/memory/paging/paging.c
-	i686-elf-gcc $(INCLUDES) -I./src/memory/paging $(FLAGS) -std=gnu99 -c ./src/memory/paging/paging.c -o ./build/memory/paging/paging.o
+debug: $(OS_IMG)
+	$(QEMU) $(QEMU_FLAGS) -display none -serial file:$(BUILD)/serial.log -s -S & \
+	$(GDB) -q -x tools/gdbinit $(KERNEL_ELF); kill %1 2>/dev/null || true
 
-./build/memory/paging/paging.asm.o: ./src/memory/paging/paging.asm
-	nasm -f elf -g ./src/memory/paging/paging.asm -o ./build/memory/paging/paging.asm.o
+# -----------------------------------------------------------------------------
+# Testes
+# -----------------------------------------------------------------------------
+test: test-unit test-integration
 
-./build/disk/disk.o: ./src/disk/disk.c
-	i686-elf-gcc $(INCLUDES) -I./src/disk $(FLAGS) -std=gnu99 -c ./src/disk/disk.c -o ./build/disk/disk.o
+test-unit:
+	$(Q)$(MAKE) --no-print-directory -C tests/unit run
 
-./build/disk/streamer.o: ./src/disk/streamer.c
-	i686-elf-gcc $(INCLUDES) -I./src/disk $(FLAGS) -std=gnu99 -c ./src/disk/streamer.c -o ./build/disk/streamer.o
+test-integration: $(OS_IMG)
+	$(Q)$(PYTHON) tests/integration/run.py --image $(OS_IMG)
 
-./build/fs/fat/fat16.o: ./src/fs/fat/fat16.c
-	i686-elf-gcc $(INCLUDES) -I./src/fs -I./src/fat $(FLAGS) -std=gnu99 -c ./src/fs/fat/fat16.c -o ./build/fs/fat/fat16.o
+clean:
+	$(call say,RM,$(BUILD))
+	$(Q)rm -rf $(BUILD)
+	$(Q)$(MAKE) --no-print-directory -C tests/unit clean 2>/dev/null || true
 
-
-./build/fs/file.o: ./src/fs/file.c
-	i686-elf-gcc $(INCLUDES) -I./src/fs $(FLAGS) -std=gnu99 -c ./src/fs/file.c -o ./build/fs/file.o
-
-./build/fs/pparser.o: ./src/fs/pparser.c
-	i686-elf-gcc $(INCLUDES) -I./src/fs $(FLAGS) -std=gnu99 -c ./src/fs/pparser.c -o ./build/fs/pparser.o
-
-./build/string/string.o: ./src/string/string.c
-	i686-elf-gcc $(INCLUDES) -I./src/string $(FLAGS) -std=gnu99 -c ./src/string/string.c -o ./build/string/string.o
-
-./build/video/vga_virtual.o: ./src/video/vga_virtual.c
-	i686-elf-gcc $(INCLUDES) -I./src/video $(FLAGS) -std=gnu99 -c ./src/video/vga_virtual.c -o ./build/video/vga_virtual.o
-
-user_programs:
-	cd ./programs/stdlib && $(MAKE) all
-	cd ./programs/blank && $(MAKE) all
-	cd ./programs/shell && $(MAKE) all
-
-user_programs_clean:
-	cd ./programs/stdlib && $(MAKE) clean
-	cd ./programs/blank && $(MAKE) clean
-	cd ./programs/shell && $(MAKE) clean
-
-clean: user_programs_clean
-	rm -rf ./bin/boot.bin
-	rm -rf ./bin/kernel.bin
-	rm -rf ./bin/os.bin
-	rm -rf ${FILES}
-	rm -rf ./build/kernelfull.o
+-include $(DEPS)

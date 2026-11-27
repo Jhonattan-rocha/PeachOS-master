@@ -1,105 +1,113 @@
-#include "streamer.h"
+#include "disk/streamer.h"
 #include "memory/heap/kheap.h"
+#include "memory/memory.h"
 #include "config.h"
+#include "status.h"
 
-#include <stdbool.h>
+/*
+ * O disco só lê e escreve setores inteiros (512 bytes). O streamer oferece
+ * uma visão de "fluxo de bytes": posição arbitrária, tamanho arbitrário.
+ *
+ * As versões originais eram recursivas (uma chamada por setor, cada uma com
+ * um buffer de 512 bytes na pilha). Ler os 16 KiB do diretório raiz
+ * empilhava 32 níveis e estourava a pilha do kernel, corrompendo a GDT que
+ * fica logo abaixo dela no .bss (bug F11). Agora é um laço simples.
+ */
+
 struct disk_stream* diskstreamer_new(int disk_id)
 {
     struct disk* disk = disk_get(disk_id);
     if (!disk)
     {
-        return 0;
+        return NULL;
     }
 
     struct disk_stream* streamer = kzalloc(sizeof(struct disk_stream));
+    if (!streamer)
+    {
+        return NULL;
+    }
+
     streamer->pos = 0;
     streamer->disk = disk;
     return streamer;
 }
 
-int diskstreamer_seek(struct disk_stream* stream, int pos)
+int diskstreamer_seek(struct disk_stream* stream, uint32_t pos)
 {
     stream->pos = pos;
-    return 0;
+    return PEACHOS_ALL_OK;
 }
 
-int diskstreamer_read(struct disk_stream* stream, void* out, int total)
+int diskstreamer_read(struct disk_stream* stream, void* out, uint32_t total)
 {
-    int sector = stream->pos / PEACHOS_SECTOR_SIZE;
-    int offset = stream->pos % PEACHOS_SECTOR_SIZE;
-    int total_to_read = total;
-    bool overflow = (offset+total_to_read) >= PEACHOS_SECTOR_SIZE;
-    char buf[PEACHOS_SECTOR_SIZE];
+    uint8_t buf[PEACHOS_SECTOR_SIZE];
+    uint8_t* dst = out;
 
-    if (overflow)
+    while (total > 0)
     {
-        total_to_read -= (offset+total_to_read) - PEACHOS_SECTOR_SIZE;
-    }
-
-    int res = disk_read_block(stream->disk, sector, 1, buf);
-    if (res < 0)
-    {
-        goto out;
-    }
-
-   
-    for (int i = 0; i < total_to_read; i++)
-    {
-        *(char*)out++ = buf[offset+i];
-    }
-
-    // Adjust the stream
-    stream->pos += total_to_read;
-    if (overflow)
-    {
-        res = diskstreamer_read(stream, out, total-total_to_read);
-    }
-out:
-    return res;
-}
-
-int diskstreamer_write(struct disk_stream* stream, void* in, int total)
-{
-    int sector = stream->pos / PEACHOS_SECTOR_SIZE;
-    int offset = stream->pos % PEACHOS_SECTOR_SIZE;
-
-    int total_to_write = total;
-    bool overflow = (offset + total_to_write) >= PEACHOS_SECTOR_SIZE;
-    char buf[PEACHOS_SECTOR_SIZE];
-
-    if (overflow) {
-        total_to_write -= (offset + total_to_write) - PEACHOS_SECTOR_SIZE;
-    }
-
-    // 1. Read the current sector data if necessary
-    int res = 0;
-    if (offset > 0 || total_to_write < PEACHOS_SECTOR_SIZE) {
-        res = disk_read_block(stream->disk, sector, 1, buf);
-        if (res < 0) {
-            goto out;
+        uint32_t sector = stream->pos / PEACHOS_SECTOR_SIZE;
+        uint32_t offset = stream->pos % PEACHOS_SECTOR_SIZE;
+        uint32_t chunk = PEACHOS_SECTOR_SIZE - offset;
+        if (chunk > total)
+        {
+            chunk = total;
         }
-    }
-    
-    // 2. Modify the buffer with the data to write
-    for (int i = 0; i < total_to_write; i++) {
-        buf[offset + i] = *(char*)in++;
+
+        int res = disk_read_block(stream->disk, sector, 1, buf);
+        if (res < 0)
+        {
+            return res;
+        }
+
+        memcpy(dst, buf + offset, chunk);
+        dst += chunk;
+        stream->pos += chunk;
+        total -= chunk;
     }
 
-    // 3. Write the modified sector back to disk
-    res = disk_write_block(stream->disk, sector, 1, buf);
-    if (res < 0) {
-        goto out;
+    return PEACHOS_ALL_OK;
+}
+
+int diskstreamer_write(struct disk_stream* stream, const void* in, uint32_t total)
+{
+    uint8_t buf[PEACHOS_SECTOR_SIZE];
+    const uint8_t* src = in;
+
+    while (total > 0)
+    {
+        uint32_t sector = stream->pos / PEACHOS_SECTOR_SIZE;
+        uint32_t offset = stream->pos % PEACHOS_SECTOR_SIZE;
+        uint32_t chunk = PEACHOS_SECTOR_SIZE - offset;
+        if (chunk > total)
+        {
+            chunk = total;
+        }
+
+        /* Escrita parcial do setor: lê o conteúdo atual para não perdê-lo. */
+        if (chunk < PEACHOS_SECTOR_SIZE)
+        {
+            int res = disk_read_block(stream->disk, sector, 1, buf);
+            if (res < 0)
+            {
+                return res;
+            }
+        }
+
+        memcpy(buf + offset, src, chunk);
+
+        int res = disk_write_block(stream->disk, sector, 1, buf);
+        if (res < 0)
+        {
+            return res;
+        }
+
+        src += chunk;
+        stream->pos += chunk;
+        total -= chunk;
     }
 
-    // 4. Update the stream position
-    stream->pos += total_to_write;
-
-    // 5. Handle overflow (write to the next sector)
-    if (overflow) {
-        res = diskstreamer_write(stream, in, total - total_to_write);
-    }
-out:
-    return res;
+    return PEACHOS_ALL_OK;
 }
 
 void diskstreamer_close(struct disk_stream* stream)
