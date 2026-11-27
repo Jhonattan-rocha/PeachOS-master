@@ -1,0 +1,18 @@
+# Artefatos de build (tudo é regenerado por `./peach build`)
+/build/
+/bin/
+
+# Restos do fluxo antigo (montagem com sudo)
+/mnt/
+
+# Core dumps e arquivos temporários
+core
+core.*
+*.o
+*.d
+*.a
+*.elf
+*.bin
+*.img
+*.log
+__pycache__/
