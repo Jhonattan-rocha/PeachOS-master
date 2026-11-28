@@ -1,70 +1,113 @@
-# Developing a Multithreaded Kernel from Scratch
+# PeachOS
 
-Welcome to our comprehensive kernel development course, meticulously designed for learners who are interested in creating a multitasking operating system and kernel from the ground up. This course assumes no previous experience in kernel programming, ensuring a complete understanding of concepts starting from the basics. This is the code repository you will build from scratch when learning kernel development in our kernel course.
+Um sistema operacional de 32 bits para x86, escrito do zero em C e assembly:
+bootloader próprio, kernel multitarefa preemptivo com proteção de memória,
+sistema de arquivos FAT16 com leitura e escrita, e um shell.
 
-[![Get the Course](https://img.shields.io/badge/Get%20the%20Course-Discount%20Link-blue?style=for-the-badge&logo=appveyor)](https://dragonzap.com/course/developing-a-multithreaded-kernel-from-scratch?coupon=GITHUBKERNELDISCOUNT)
+Começou acompanhando o curso
+[*Developing a Multithreaded Kernel From Scratch*](https://dragonzap.com/course/developing-a-multithreaded-kernel-from-scratch)
+e foi revitalizado: bugs corrigidos, subsistemas reescritos, testes
+automatizados e documentação em português explicando cada conceito.
 
-## About this Course
+```
+PeachOS 2.0.0
+  [ok] GDT, TSS, IDT e PIC
+  [ok] heap do kernel: 100 MiB
+  [ok] timer (PIT) a 100 Hz
+  [ok] disco 0: FAT16
+  [ok] paginacao
+  [ok] teclado e serial (COM1)
 
-The course is divided into several main sections:
+Bem-vindo ao PeachOS! Digite 'help' para ver os comandos.
 
-- **Real Mode Development**
-- **Protected Mode Development**
-- **Assembly Language Bonus**
+0:/> mkdir PROJETOS
+0:/> cd PROJETOS
+0:/PROJETOS> echo meu primeiro arquivo > nota.txt
+0:/PROJETOS> cat nota.txt
+meu primeiro arquivo
+0:/PROJETOS> hello a b
+Ola do PeachOS! Sou o processo 1.
+Recebi 3 argumento(s):
+  argv[0] = "hello"
+  argv[1] = "a"
+  argv[2] = "b"
+[hello terminou com codigo 2]
+0:/PROJETOS> crash null
+crash: provocando 'null'...
 
-Each section offers a unique perspective on kernel development and is designed to build your skills incrementally.
+[kernel] processo '0:/BIN/crash.elf' (pid 1) encerrado: Page fault em EIP=0040004b (endereco 00000000)
+[crash terminou com codigo 142]
+0:/PROJETOS>
+```
 
-### Real Mode Development
+## Começando
 
-This is your introduction to kernel development, here we cover:
+Só é preciso **Docker** e **bash**. Toda a toolchain (cross-compiler
+`i686-elf-gcc`, `nasm`, `qemu`, `mtools`, `gdb`...) fica numa imagem Docker e
+nada é instalado no seu sistema.
 
-- The boot process and how memory works
-- Writing a boot loader in assembly language
-- Working with interrupts in real mode
-- Reading a sector (512 bytes) from the hard disk
+```sh
+./peach build     # na primeira vez constrói a imagem Docker (~10 min, compila o GCC)
+./peach run       # roda o sistema com a tela no terminal
+```
 
-### Protected Mode Development
+No PeachOS, digite `help`. Para sair, `poweroff`.
 
-Delve deep into the creation of a 32-bit multi-tasking kernel featuring:
+| Comando | Para quê |
+|---|---|
+| `./peach build` | compila kernel, programas e a imagem de disco `build/os.img` |
+| `./peach run` / `serial` / `vnc` | executa com a tela no terminal, só a serial, ou num VNC (`localhost:5900`) |
+| `./peach test` | testes unitários (ASan/UBSan) e de integração (QEMU) |
+| `./peach debug` | QEMU pausado + GDB com os símbolos do kernel |
+| `./peach shell` | bash dentro do container |
 
-- FAT16 filesystem implementation
-- Memory management and virtualization techniques
-- Keyboard driver implementation
-- ELF file loader creation
-- Design of a virtual filesystem layer (inspired by Linux kernel)
-- Process and task functionality
+## O que o sistema faz
 
-### Assembly Language Bonus
+- **Boot**: bootloader próprio em modo real → modo protegido, kernel lido do
+  disco por ATA PIO.
+- **Memória**: paginação com proteção usuário/supervisor (um programa não lê
+  o kernel nem outro processo), heap do kernel que recusa ponteiros
+  inválidos, tabelas de página compartilhadas entre processos.
+- **Processos**: até 16, escalonador *round-robin* preemptivo a 100 Hz,
+  bloqueio em teclado/sleep/filho, CPU em `hlt` quando ociosa, primeiro e
+  segundo plano, `Ctrl+C`, `kill`, códigos de saída. Um programa que falha
+  morre sozinho, com a causa explicada.
+- **Arquivos**: VFS + FAT16 com leitura, escrita, `append`, `mkdir` e `rm` em
+  qualquer nível, diretório atual e caminhos relativos, datas pelo relógio
+  CMOS. O resultado passa no `fsck.fat` do Linux.
+- **Dispositivos**: terminal VGA com rolagem, teclado PS/2, porta serial
+  (espelho da tela e entrada de teclado), timer, desligar/reiniciar.
+- **Userland**: libpeach (API estilo POSIX + `printf`), shell com
+  redirecionamento `>`/`>>` e `&`, e os programas `hello`, `blank` e `crash`.
 
-If you struggle with assembly language, this bonus section aims to bring your skills up to speed.
+## Documentação
 
-## Instructor
+Tudo em [`docs/`](docs/README.md):
 
-This course is taught by an experienced instructor who has developed Linux kernel modules professionally.
+- **Conceitos**: [boot](docs/conceitos/01-boot.md),
+  [memória](docs/conceitos/02-memoria.md),
+  [interrupções](docs/conceitos/03-interrupcoes.md),
+  [processos](docs/conceitos/04-processos.md),
+  [**syscalls**](docs/conceitos/05-syscalls.md),
+  [sistema de arquivos](docs/conceitos/06-sistema-de-arquivos.md),
+  [programas](docs/conceitos/07-programas.md).
+- **Bugs**: [a saga do `mkdir`](docs/bugs/saga-do-mkdir.md) e a
+  [análise completa do código original](docs/bugs/ANALISE.md) (47 problemas,
+  todos corrigidos e quase todos cobertos por testes).
+- [Guia de desenvolvimento](docs/DESENVOLVIMENTO.md) (padrões de código,
+  testes, depuração) e [próximos passos](docs/ROADMAP.md).
 
-## Prerequisites
+## Qualidade
 
-- Understanding of the C programming language
-- Understanding of Assembly Language
+- Compila com `-Wall -Wextra -Werror` (e mais) em `-O2`, sem nenhum aviso.
+- **401 verificações unitárias**: o código do kernel roda no Linux em 32 bits
+  sob AddressSanitizer e UBSan. O driver FAT16 é testado contra imagens do
+  `mkfs.fat` e conferido por `fsck.fat` e `mtools`.
+- **14 testes de integração**: o sistema boota no QEMU e é operado pela
+  serial, cobrindo arquivos, processos, falhas, `Ctrl+C`, vazamento de
+  memória e a consistência do disco depois de desligar.
+- CI no GitHub Actions com a mesma imagem Docker.
 
-## Who is this course for?
+## Licença
 
-This course is ideal for individuals interested in developing a kernel from scratch.
-
-## What you'll learn
-
-By the end of the course, you will acquire skills in:
-
-- Creating a kernel from scratch
-- Developing a multi-tasking kernel
-- Handling problematic programs in your operating system
-- Understanding how memory works in computers
-- Differentiating between kernel land, user land, and the protection rings
-- Learning kernel design patterns used by Linux
-- Understanding and implementing virtual memory
-- Developing processes and tasks in the kernel
-- Loading ELF files
-- Debugging disassembled machine code
-- Debugging your kernel in an emulator with GDB
-
-Ready to begin your kernel development journey? [Enroll in the course now](https://dragonzap.com/course/developing-a-multithreaded-kernel-from-scratch?coupon=GITHUBKERNELDISCOUNT) with a special discount!
+GPL v2 — veja [LICENSE](LICENSE).

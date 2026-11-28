@@ -415,5 +415,43 @@ validando as permissões, sem nunca alterar o mapeamento do processo.
 
 ## 9. Como ficou a correção
 
-*(preenchido à medida que as correções entram; veja também o catálogo em
-[ANALISE.md](ANALISE.md))*
+Cada bug da saga e o que o substituiu (commit `fa92a02`):
+
+| Bug | Correção | Onde | Teste que pegaria a volta |
+|---|---|---|---|
+| 1 — nó raiz no endereço 0 | parser reescrito; a raiz é `first == NULL`; tudo numa alocação só | `src/fs/pparser.c` | `pparser/parse_parts`, `parse_uses_one_allocation` |
+| 2 — raiz "emprestada" e liberada | driver FAT16 reescrito: cada `open` cria uma `struct fat_file` própria, nada aponta para dentro do `fat_private`; e `kfree` recusa ponteiro do meio de uma alocação com `panic` | `src/fs/fat/fat16.c`, `src/memory/heap/heap.c` | `heap/free_validates_pointer`, `fat16/mkdir_everywhere`, `mkdir_nao_quebra_o_sistema` |
+| 3 — espera pelo DRQ que não vem | DRQ antes de cada setor, BSY=0 depois do último, checagem de ERR/DF | `src/disk/disk.c` | toda escrita dos testes é conferida por `fsck.fat` |
+| 4 — extensão com `NUL` | `fat_name_from_string` completa com espaços e valida os caracteres | `fat16.c` | `fsck.fat` nos testes |
+| 5 — `..` errado | `..` recebe o cluster do pai, ou 0 se for a raiz | `fat16_mkdir` | `fsck.fat` nos testes |
+| 6 — só a FAT #1 | `fat_set_entry` grava em todas as cópias | `fat16.c` | teste de mutação: gravar só a FAT #1 reprova 6 testes |
+| 7 — cluster com lixo | `fat_alloc_cluster` zera o cluster novo | `fat16.c` | `fat16/directory_grows` |
+| subpastas e duplicados | diretórios identificados pelo primeiro cluster; busca antes de criar | `fat16.c` | `fat16/mkdir_everywhere` |
+| bônus — `copy_to_task` | `copy_to_user`, que traduz e valida sem alterar mapeamentos | `src/task/uaccess.c` | `arquivos`, `sem_vazamento_de_memoria` |
+
+Os mesmos comandos da seção 4.1, no sistema revitalizado:
+
+```
+0:/> mkdir TESTE
+0:/> ls
+  <DIR>     DOCS
+  <DIR>     BIN
+  <DIR>     TESTE
+0:/> ls
+  <DIR>     DOCS
+  <DIR>     BIN
+  <DIR>     TESTE
+0:/> mkdir TESTE
+mkdir: TESTE: ja existe
+0:/> mkdir TESTE/SUB
+0:/> cat DOCS/hello.txt
+Ola do PeachOS! Este arquivo veio de rootfs/DOCS/hello.txt
+```
+
+E depois de desligar, o Linux concorda com o que foi gravado:
+
+```sh
+$ fsck.fat -n build/os.img
+fsck.fat 4.2 (2021-01-31)
+build/os.img: 10 files, 40/16088 clusters
+```

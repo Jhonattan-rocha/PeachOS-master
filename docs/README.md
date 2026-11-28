@@ -1,0 +1,29 @@
+# Documentação do PeachOS
+
+## Conceitos — como o sistema funciona
+
+Leia na ordem; cada um assume os anteriores.
+
+| # | Documento | Assunto |
+|---|---|---|
+| 1 | [Boot](conceitos/01-boot.md) | BIOS, bootloader, modo protegido, ATA PIO, `kernel_main` |
+| 2 | [Memória](conceitos/02-memoria.md) | GDT e privilégios, paginação, tabelas compartilhadas, heap |
+| 3 | [Interrupções](conceitos/03-interrupcoes.md) | IDT, stubs, exceções, PIC, timer, teclado, serial |
+| 4 | [Processos](conceitos/04-processos.md) | carga, ida ao ring 3, escalonador, bloqueio, primeiro plano |
+| 5 | [**Syscalls**](conceitos/05-syscalls.md) | uma chamada `open` seguida byte a byte, `copy_to_user`, como criar uma syscall |
+| 6 | [Sistema de arquivos](conceitos/06-sistema-de-arquivos.md) | VFS, caminhos, FAT16 por dentro, cache de disco |
+| 7 | [Programas](conceitos/07-programas.md) | ELF, `crt0`, libpeach, como escrever um programa novo |
+
+## Bugs
+
+- [**A saga do `mkdir`**](bugs/saga-do-mkdir.md) — por que criar uma pasta
+  quebrava o sistema de arquivos, reconstruído passo a passo e reproduzido no
+  binário original.
+- [Análise do código original](bugs/ANALISE.md) — os 47 problemas
+  encontrados, com arquivo:linha, correção e o teste que cobre cada um.
+
+## Desenvolvimento
+
+- [Guia de desenvolvimento](DESENVOLVIMENTO.md) — ambiente Docker, testes,
+  depuração com GDB, padrões de código, commits.
+- [Próximos passos](ROADMAP.md) — ideias organizadas por tamanho.
