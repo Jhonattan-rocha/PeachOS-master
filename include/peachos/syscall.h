@@ -52,6 +52,7 @@ enum peachos_syscall
     SYS_GETPID,          /**< () → pid                                             */
     SYS_POWEROFF,        /**< () — desliga a máquina                               */
     SYS_REBOOT,          /**< () — reinicia a máquina                              */
+    SYS_SBRK,            /**< (int increment) → break anterior; cresce/encolhe o heap */
     SYS_COUNT
 };
 

@@ -211,6 +211,16 @@ def sem_vazamento_de_memoria(vm: PeachVM) -> None:
 
 
 @test
+def selftest_malloc(vm: PeachVM) -> None:
+    """Heap de usuário (sbrk): milhares de blocos, esgotamento e devolução."""
+    before = mem_used_kib(vm)
+    out = vm.run("selftest malloc", timeout=60)
+    contains(out, "malloc   ok", " 0 falhas")
+    after = mem_used_kib(vm)
+    expect(after == before, f"páginas do heap não voltaram: {before} → {after} KiB")
+
+
+@test
 def poweroff_e_disco_consistente(vm: PeachVM) -> None:
     """O que o PeachOS grava é lido pelo Linux e passa no fsck."""
     vm.run("mkdir SALVO")

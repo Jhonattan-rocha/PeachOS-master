@@ -61,6 +61,7 @@ int isr80h_command_clear(struct task* task);
 
 int isr80h_command_malloc(struct task* task);
 int isr80h_command_free(struct task* task);
+int isr80h_command_sbrk(struct task* task);
 
 int isr80h_command_exec(struct task* task);
 int isr80h_command_system(struct task* task);

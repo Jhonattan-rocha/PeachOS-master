@@ -55,6 +55,12 @@ int peachos_terminal_readline(char* out, int max, bool output_while_typing)
     return len;
 }
 
+void* sbrk(int increment)
+{
+    int res = peachos_sbrk_raw(increment);
+    return res < 0 ? (void*)-1 : (void*)res;
+}
+
 void peachos_exit(void)
 {
     exit(0);

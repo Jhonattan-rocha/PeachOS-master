@@ -29,8 +29,14 @@ SRC_pparser := $(ROOT)/src/fs/pparser.c $(STUBS) $(LIB)
 SRC_elf     := $(ROOT)/src/loader/formats/elfloader.c $(STUBS) $(LIB)
 SRC_fat16   := $(ROOT)/src/fs/fat/fat16.c $(ROOT)/src/fs/file.c $(ROOT)/src/fs/pparser.c \
                disk_mock.c $(STUBS) $(LIB)
+SRC_malloc  := $(ROOT)/programs/stdlib/src/stdlib/malloc.c $(LIB)
 
-TESTS := heap string printf pparser elf fat16
+# O malloc da libpeach tem os mesmos nomes da libc do Linux: renomeia.
+EXTRA_malloc := -I$(ROOT)/programs/stdlib/src \
+                -Dmalloc=pl_malloc -Dfree=pl_free -Drealloc=pl_realloc -Dcalloc=pl_calloc \
+                -Dsbrk=pl_sbrk -Dexit=pl_exit -Dprint=pl_print -Dabort=pl_abort
+
+TESTS := heap string printf pparser elf fat16 malloc
 BINS  := $(addprefix $(BUILD)/test_,$(TESTS))
 
 .PHONY: all run clean
@@ -40,7 +46,7 @@ define TEST_RULE
 $(BUILD)/test_$(1): test_$(1).c $$(SRC_$(1)) test.h stubs.h host_prefix.h
 	@mkdir -p $$(@D)
 	@printf '  %-7s %s\n' HOSTCC test_$(1)
-	@$$(CC) $$(CFLAGS) -o $$@ test_$(1).c $$(SRC_$(1)) $$(LDFLAGS)
+	@$$(CC) $$(CFLAGS) $$(EXTRA_$(1)) -o $$@ test_$(1).c $$(SRC_$(1)) $$(LDFLAGS)
 endef
 $(foreach t,$(TESTS),$(eval $(call TEST_RULE,$(t))))
 

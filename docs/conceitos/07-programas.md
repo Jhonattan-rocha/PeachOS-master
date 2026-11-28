@@ -91,7 +91,7 @@ Biblioteca estática (`build/programs/libpeach.a`) ligada em todo programa.
 |---|---|
 | `peachos.h` | todas as syscalls, com nomes POSIX (`open`, `read`, `write`, `close`, `lseek`, `stat`, `fstat`, `readdir`, `mkdir`, `unlink`, `chdir`, `getcwd`, `getpid`, `kill`, `exit`, `msleep`...) e as do curso (`print`, `peachos_getkey`, `peachos_malloc`, `peachos_system`...) |
 | `stdio/stdio.h` | `printf`, `dprintf(fd, ...)`, `puts`, `putchar`, `getchar` |
-| `stdlib/stdlib.h` | `malloc`, `free`, `atoi`, `itoa`, `abs`, `exit` |
+| `stdlib/stdlib.h` | `malloc`, `free`, `realloc`, `calloc` (heap via `sbrk`, veja [memória](02-memoria.md#o-malloc-dos-programas)), `malloc_check`, `atoi`, `itoa`, `abs`, `exit`, `abort` |
 | `string/string.h` | tudo de `lib/string.h` + `strtok` |
 | `lib/ctype.h` | `pl_isdigit`, `pl_toupper`... |
 | `peachos/types.h` | structs da ABI (`peachos_stat`, `peachos_dirent`...) |
@@ -137,3 +137,4 @@ shell. O GDB para no `main` do programa, mostrando o código-fonte.
 | `hello` | mostra os argumentos recebidos |
 | `blank` | demonstração de multitarefa (do curso): `blank A &`, `blank B &`, `ps`, `kill` |
 | `crash` | provoca falhas de propósito para ver o isolamento: `null`, `kernel`, `write`, `div`, `priv`, `int` |
+| `selftest` | testes que rodam dentro do PeachOS (`selftest malloc`); usado pelos testes de integração |

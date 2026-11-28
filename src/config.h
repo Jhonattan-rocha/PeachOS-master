@@ -19,8 +19,9 @@
  *
  *   0x003F0000 – 0x003FFFFF   pilha do usuário (64 KiB, cresce para baixo)
  *   0x00400000 – ...          segmentos do programa (ELF)
+ *   0x40000000 – +32 MiB      heap do usuário (cresce com SYS_SBRK)
  *   demais endereços          identidade, acessíveis só ao kernel, exceto as
- *                             páginas alocadas com malloc pelo processo
+ *                             páginas de SYS_MALLOC (API antiga do curso)
  */
 
 /* Seletores da GDT (índice * 8 | RPL) */
@@ -56,6 +57,12 @@
 #define PEACHOS_MAX_PROGRAM_ALLOCATIONS  256
 #define PEACHOS_MAX_PROGRAM_SEGMENTS     8
 #define PEACHOS_KEYBOARD_BUFFER_SIZE     256
+
+/* Heap de usuário: região virtual própria de cada processo, que cresce com
+ * SYS_SBRK. Fica longe do programa (0x00400000) e do heap do kernel, que é
+ * mapeado em identidade (0x01000000–0x073FFFFF). */
+#define PEACHOS_USER_HEAP_START  0x40000000
+#define PEACHOS_USER_HEAP_MAX    (32 * 1024 * 1024)
 
 #define PEACHOS_PROGRAM_VIRTUAL_ADDRESS          0x00400000
 #define PEACHOS_USER_PROGRAM_STACK_SIZE          (64 * 1024)

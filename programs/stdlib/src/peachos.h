@@ -29,8 +29,14 @@ int peachos_terminal_readline(char* out, int max, bool output_while_typing);
 void clear(void);
 
 /* ---- Memória ---------------------------------------------------------- */
+/** Página inteira do kernel por chamada (API do curso). Prefira malloc. */
 void* peachos_malloc(size_t size);
 void peachos_free(void* ptr);
+/**
+ * Move o fim do heap do processo (região a partir de 0x40000000). Devolve o
+ * fim ANTERIOR, ou (void*)-1 se não houver memória. É o que o malloc usa.
+ */
+void* sbrk(int increment);
 
 /* ---- Processos -------------------------------------------------------- */
 void exit(int code) __attribute__((noreturn));
@@ -73,5 +79,6 @@ int peachos_sum(int a, int b);
 
 /* Uso interno (stubs) */
 int peachos_getkey_wait(int wait);
+int peachos_sbrk_raw(int increment);
 
 #endif

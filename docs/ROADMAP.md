@@ -1,38 +1,66 @@
-# Próximos passos
+# Roadmap
 
-Ideias organizadas por tamanho, com os arquivos onde cada uma mexeria. Todas
-devem vir com testes (veja [DESENVOLVIMENTO.md](DESENVOLVIMENTO.md)).
+O objetivo de médio prazo é um **gerenciador de pacotes** funcionando: `pkg
+install editor` buscando, verificando e instalando um programa. Chegar lá
+exige que o kernel fique robusto em memória, arquivos, processos e, no fim,
+rede. Cada etapa entrega algo usável e vem com testes (veja
+[DESENVOLVIMENTO.md](DESENVOLVIMENTO.md)).
 
-## Pequenas (uma tarde)
+Legenda: ✅ feito · 🚧 em andamento · ⬜ a fazer
 
-- **Histórico no shell** com as setas ↑/↓. O teclado já recebe o prefixo
-  `0xE0` das setas (`src/keyboard/classic.c`); falta traduzir para códigos e
-  tratar em `peachos_terminal_readline`.
-- **`cp` e `mv`** como comandos do shell, usando `open`/`read`/`write`/`unlink`.
-- **`more`**: paginar a saída de `cat` em telas de 25 linhas.
-- **Cores no shell**: diretórios em azul no `ls` (sequências ANSI na serial,
-  atributo de cor na VGA).
-- **`uname`/`sysinfo`**: o exemplo da receita em
-  [syscalls](conceitos/05-syscalls.md#11-receita-criando-uma-syscall-nova).
+## Etapa 1 — Fundamentos da userland
 
-## Médias (alguns dias)
+O `pkg` vai ler manifestos e índices de texto, montar listas e copiar
+arquivos. Hoje cada `malloc` custa uma syscall e uma página de 4 KiB, com
+limite de 256 alocações por processo: um índice de pacotes estouraria isso.
 
-- **Rolagem para trás** (Shift+PgUp) no terminal VGA, guardando as linhas que
-  saem do topo. Havia um esboço disso no `vga_virtual.c` original.
-- **Redirecionamento para programas externos** (`hello > saida.txt`): herdar
-  descritores do pai em `SYS_SYSTEM` (`src/isr80h/process.c`).
-- **`waitpid`** para o shell recolher o código de saída de processos em
-  segundo plano.
-- **Nomes longos (VFAT/LFN)** na escrita, além da leitura
-  (`src/fs/fat/fat16.c`).
-- **Alocador de tamanhos variáveis** para `kmalloc` pequenos (hoje cada
+- ✅ **Heap de usuário de verdade**: syscall `sbrk` e um `malloc`/`free`/
+  `realloc`/`calloc` na libpeach com lista livre e junção de blocos vizinhos.
+- ⬜ **Arquivos com buffer**: `FILE*`, `fopen`, `fgets`, `fread`, `fwrite`,
+  `fprintf`; mais funções de string (`strdup`, `strstr`...).
+- ⬜ **`mv` e `cp`**: syscall `rename` no FAT16 (inclusive mover diretórios,
+  atualizando o `..`) e cópia de arquivos no shell.
+- ⬜ **Shell confortável**: histórico com ↑/↓, edição com ←/→, Home, End e
+  Delete; sequências ANSI no terminal (também dão cores).
+
+## Etapa 2 — Pacotes locais
+
+- ⬜ **Formato `.pkg`**: um arquivo *tar* (ustar) com um manifesto `PKGINFO`
+  (nome, versão, descrição, dependências) e os arquivos a instalar.
+- ⬜ **`tools/mkpkg.py`**: gera pacotes no host a partir de
+  `programs/<nome>/` + `package.ini`.
+- ⬜ **Leitor de tar na libpeach**.
+- ⬜ **`pkg`**: `install ARQUIVO.PKG`, `remove`, `list`, `info`, com o banco
+  de instalados em `0:/VAR/PKG/` (lista de arquivos de cada pacote, para
+  remover tudo depois).
+
+## Etapa 3 — Repositório
+
+- ⬜ **Segundo disco**: detecção dos discos ATA (`IDENTIFY`, mestre/escravo),
+  montado como `1:/`. O QEMU recebe um disco extra com o repositório.
+- ⬜ **Índice** (`INDEX`) com versões e dependências; `pkg update`,
+  `pkg install NOME`, `pkg upgrade`, resolução de dependências.
+- ⬜ **Integridade**: CRC32 ou SHA-256 de cada pacote, conferido antes de
+  instalar.
+
+## Etapa 4 — Rede
+
+- ⬜ **PCI**: enumerar dispositivos.
+- ⬜ **Driver de rede** (e1000, a placa padrão do QEMU).
+- ⬜ **Ethernet, ARP, IPv4, UDP, DHCP**.
+- ⬜ **TFTP**: o QEMU já traz um servidor TFTP (`-netdev user,tftp=...`), então
+  `pkg update` baixa o repositório do host.
+- ⬜ (futuro) **TCP + HTTP**.
+
+## Robustez do kernel (ao longo do caminho)
+
+- ⬜ Alocador de tamanhos variáveis para `kmalloc` pequenos (hoje cada
   alocação gasta pelo menos 4 KiB).
-- **Editor de texto** simples em modo linha, como programa de usuário.
-
-## Grandes (projetos)
-
-- **Threads** (várias tarefas por processo) e primitivas de sincronização.
-- **`fork`/`exec`** no estilo Unix, com *copy-on-write* de páginas.
-- **Drivers**: ATA com DMA e IRQ, mouse PS/2, modo gráfico VESA.
-- **Mais sistemas de arquivos** pela VFS (um ramdisk/tmpfs é o mais simples).
-- **Rede**: driver da placa e1000 do QEMU e uma pilha UDP mínima.
+- ⬜ Nomes longos (VFAT/LFN) também na escrita.
+- ⬜ Rolagem para trás (Shift+PgUp) no terminal.
+- ⬜ Redirecionamento para programas externos (`hello > saida.txt`): herdar
+  descritores em `SYS_SYSTEM`.
+- ⬜ `waitpid` para o shell recolher o código de saída de processos em
+  segundo plano.
+- ⬜ Threads, `fork`/`exec`, *copy-on-write*.
+- ⬜ ATA com DMA e IRQ, mouse, modo gráfico VESA.

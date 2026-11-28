@@ -84,7 +84,8 @@ RAM pelo próprio endereço físico, e é isso que `copy_to_user` usa
 virtual                      → físico                 flags
 0x003F0000 – 0x003FFFFF      → process->stack         P W U   pilha (64 KiB)
 0x00400000 – ...             → segmentos do ELF       P U [W] código/dados
-malloc do processo           → (identidade)           P W U   heap do kernel
+0x40000000 – fim do heap     → páginas do kernel      P W U   heap do usuário (sbrk)
+SYS_MALLOC (API do curso)    → (identidade)           P W U   página do heap do kernel
 todo o resto                 → identidade             P W     só o kernel
 ```
 
@@ -158,8 +159,30 @@ um bom próximo passo ([ROADMAP](../ROADMAP.md)).
 |---|---|---|
 | segmentos do ELF | `kzalloc` por segmento, `.bss` zerado | `elf_close` |
 | pilha (64 KiB) | `kzalloc` | `process_free_resources` |
-| `malloc` do programa | `kzalloc` + mapeamento em identidade com flag de usuário | `free` ou fim do processo |
+| heap do usuário (`sbrk`) | uma página zerada do heap do kernel por página da região `0x40000000+` (até 32 MiB) | `sbrk` negativo ou fim do processo |
+| `peachos_malloc` (API do curso) | `kzalloc` + mapeamento em identidade com flag de usuário | `peachos_free` ou fim do processo |
 | diretório de páginas | `paging_new_shared` | `task_free` |
+
+### O `malloc` dos programas
+
+O `malloc` da libpeach (`programs/stdlib/src/stdlib/malloc.c`) **não** faz
+uma syscall por chamada. Ele pede pedaços grandes ao kernel com `sbrk` (pelo
+menos 64 KiB por vez) e os reparte em blocos com um cabeçalho de 16 bytes:
+
+```
+heap do processo (0x40000000 → fim)
+┌────────┬─────────┬────────┬───────────────┬────────┬────────────┐
+│cab|dado│cab|dado │cab|    │ cab|  livre   │cab|dado│ cab| livre │
+└────────┴─────────┴────────┴───────────────┴────────┴────────────┘
+```
+
+Os blocos livres formam uma lista **ordenada por endereço**. `malloc`
+procura o primeiro que caiba e divide se sobrar; `free` devolve o bloco à
+lista e o **junta com os vizinhos** livres, para o heap não virar pó. Cada
+cabeçalho tem um número mágico (`USED`/`FREE`): `free` duplo ou de ponteiro
+estranho encerra o programa com código 134 e uma mensagem, em vez de
+corromper o heap em silêncio. `malloc_check()` percorre o heap inteiro e
+confere essa estrutura, e os testes a usam o tempo todo.
 
 Quando o processo termina, tudo é devolvido. O teste de integração
 `sem_vazamento_de_memoria` executa dezenas de comandos e confere que o heap

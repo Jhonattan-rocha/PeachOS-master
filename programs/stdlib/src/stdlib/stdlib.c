@@ -3,14 +3,9 @@
 #include "lib/ctype.h"
 #include "lib/printf.h"
 
-void* malloc(size_t size)
+void abort(void)
 {
-    return peachos_malloc(size);
-}
-
-void free(void* ptr)
-{
-    peachos_free(ptr);
+    exit(134);
 }
 
 char* itoa(int i)

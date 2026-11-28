@@ -124,9 +124,77 @@ void process_free(struct process* process, void* ptr)
     /* Ponteiro que não é deste processo: ignora (não é erro fatal). */
 }
 
+/* ---------------------------------------------------------------------------
+ * Heap de usuário (SYS_SBRK)
+ *
+ * A região [PEACHOS_USER_HEAP_START, heap_break) é do processo. Cada página
+ * dela é um bloco de 4 KiB do heap do kernel, mapeado com permissão de
+ * usuário. Para liberar, basta percorrer a região: a tabela de páginas do
+ * processo diz qual página física está em cada endereço.
+ * ------------------------------------------------------------------------- */
+
+#define USER_HEAP_FLAGS (PAGING_IS_PRESENT | PAGING_IS_WRITEABLE | PAGING_ACCESS_FROM_ALL)
+
+static void process_heap_release_page(struct process* process, uint32_t vaddr)
+{
+    uint32_t* directory = paging_4gb_chunk_get_directory(process->task->page_directory);
+    uint32_t entry = paging_get(directory, (void*)vaddr);
+    if (entry & PAGING_ACCESS_FROM_ALL)
+    {
+        kfree((void*)(entry & ~(PAGING_PAGE_SIZE - 1)));
+        /* volta ao mapeamento do kernel: identidade, só supervisor */
+        paging_set(process->task->page_directory, (void*)vaddr,
+                   vaddr | PAGING_IS_PRESENT | PAGING_IS_WRITEABLE);
+    }
+}
+
+static void process_heap_release_range(struct process* process, uint32_t from, uint32_t to)
+{
+    for (uint32_t vaddr = from; vaddr < to; vaddr += PAGING_PAGE_SIZE)
+    {
+        process_heap_release_page(process, vaddr);
+    }
+}
+
+int process_sbrk(struct process* process, int32_t increment, uint32_t* old_break)
+{
+    uint32_t old = process->heap_break;
+    int64_t target = (int64_t)old + increment;
+    if (target < PEACHOS_USER_HEAP_START)
+    {
+        return -EINVARG;
+    }
+    if (target > PEACHOS_USER_HEAP_START + PEACHOS_USER_HEAP_MAX)
+    {
+        return -ENOMEM;
+    }
+
+    uint32_t old_end = ALIGN_UP(old, PAGING_PAGE_SIZE);
+    uint32_t new_end = ALIGN_UP((uint32_t)target, PAGING_PAGE_SIZE);
+
+    for (uint32_t vaddr = old_end; vaddr < new_end; vaddr += PAGING_PAGE_SIZE)
+    {
+        void* page = kzalloc(PAGING_PAGE_SIZE);
+        int res = page ? paging_map(process->task->page_directory, (void*)vaddr, page, USER_HEAP_FLAGS)
+                       : -ENOMEM;
+        if (res < 0)
+        {
+            kfree(page);
+            process_heap_release_range(process, old_end, vaddr);   /* desfaz o que cresceu */
+            return -ENOMEM;
+        }
+    }
+    process_heap_release_range(process, new_end, old_end);         /* encolheu */
+
+    process->heap_break = (uint32_t)target;
+    *old_break = old;
+    return PEACHOS_ALL_OK;
+}
+
 uint32_t process_memory_usage(struct process* process)
 {
     uint32_t total = (uint32_t)kheap_allocation_size(process) + PEACHOS_USER_PROGRAM_STACK_SIZE;
+    total += ALIGN_UP(process->heap_break, PAGING_PAGE_SIZE) - PEACHOS_USER_HEAP_START;
     if (process->elf)
     {
         for (int i = 0; i < process->elf->segment_count; i++)
@@ -274,6 +342,8 @@ static void process_free_resources(struct process* process)
 
     if (process->task)
     {
+        process_heap_release_range(process, PEACHOS_USER_HEAP_START,
+                                   ALIGN_UP(process->heap_break, PAGING_PAGE_SIZE));
         for (int i = 0; i < PEACHOS_MAX_PROGRAM_ALLOCATIONS; i++)
         {
             if (process->allocations[i].ptr)
@@ -326,6 +396,7 @@ int process_load(const char* filename, struct process* parent, struct process** 
         strlcpy(process->cwd, parent ? parent->cwd : "0:/", sizeof(process->cwd));
         process->id = (uint16_t)slot;
         process->parent = parent;
+        process->heap_break = PEACHOS_USER_HEAP_START;
         process->files[PEACHOS_STDIN] = PROCESS_FD_CONSOLE;
         process->files[PEACHOS_STDOUT] = PROCESS_FD_CONSOLE;
         process->files[PEACHOS_STDERR] = PROCESS_FD_CONSOLE;

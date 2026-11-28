@@ -10,6 +10,17 @@ int isr80h_command_malloc(struct task* task)
     return (int)process_malloc(task->process, size);
 }
 
+/* SYS_SBRK(increment) → fim anterior do heap (como o sbrk do Unix). */
+int isr80h_command_sbrk(struct task* task)
+{
+    int increment;
+    SYSCALL_ARG(task, 0, increment);
+
+    uint32_t old_break;
+    int res = process_sbrk(task->process, increment, &old_break);
+    return res < 0 ? res : (int)old_break;
+}
+
 int isr80h_command_free(struct task* task)
 {
     uint32_t ptr;

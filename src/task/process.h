@@ -58,6 +58,9 @@ struct process
 
     struct process_arguments arguments;
 
+    /** Fim atual do heap de usuário (começa em PEACHOS_USER_HEAP_START). */
+    uint32_t heap_break;
+
     struct process* parent;
     bool is_init;
 };
@@ -101,6 +104,13 @@ void process_ensure_init(void);
 int process_fd_install(struct process* process, int vfs_fd);
 int process_fd_get(struct process* process, int fd);
 int process_fd_close(struct process* process, int fd);
+
+/**
+ * Move o fim do heap de usuário em @p increment bytes (pode ser negativo).
+ * Páginas novas chegam zeradas. Devolve o fim anterior em @p old_break.
+ * @return 0, -ENOMEM (passaria do limite ou acabou a memória) ou -EINVARG
+ */
+int process_sbrk(struct process* process, int32_t increment, uint32_t* old_break);
 
 /** Bytes de memória do kernel reservados para o processo. */
 uint32_t process_memory_usage(struct process* process);
