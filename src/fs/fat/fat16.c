@@ -7,6 +7,7 @@
 #include "config.h"
 #include "lib/string.h"
 #include "lib/ctype.h"
+#include "lib/printf.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -147,7 +148,8 @@ struct fat_node
     struct fat_dirent entry;
     bool is_root;
     uint32_t parent;               /* diretório que contém a entrada */
-    uint32_t index;                /* posição da entrada nele        */
+    uint32_t index;                /* posição da entrada 8.3 nele    */
+    uint32_t first_index;          /* primeira entrada LFN (ou index) */
 };
 
 /* ===========================================================================
@@ -350,19 +352,170 @@ static int fat_free_chain(struct fat_private* fat, uint32_t cluster)
 }
 
 /* ===========================================================================
- * Nomes 8.3
+ * Nomes: 8.3 e nomes longos (VFAT)
+ *
+ * Todo arquivo tem uma entrada 8.3 ("ARQUIV~1.TXT"). Um nome que não cabe
+ * nela ("Arquivo de teste.txt") ganha, LOGO ANTES da entrada 8.3, uma
+ * sequência de entradas LFN com 13 caracteres UTF-16 cada, em ordem
+ * decrescente:
+ *
+ *   [LFN 2|0x40] "o.txt"           ← a última parte vem primeiro
+ *   [LFN 1]      "Arquivo de test"  (13 caracteres)
+ *   [8.3]        ARQUIV~1 TXT      ← o arquivo de verdade
+ *
+ * Cada LFN guarda um checksum do nome 8.3; se não bater (por exemplo, um
+ * sistema antigo renomeou só a entrada 8.3), o nome longo é ignorado.
+ * Por dentro do PeachOS os nomes são UTF-8 (ABI v1).
  * ======================================================================== */
 
-static bool fat_valid_name_char(char c)
+#define LFN_CHARS_PER_ENTRY 13
+#define LFN_MAX_ENTRIES     20
+#define LFN_MAX_CHARS       255
+#define LFN_LAST_FLAG       0x40
+
+/* Onde ficam os 13 caracteres UTF-16 dentro dos 32 bytes da entrada LFN. */
+static const uint8_t lfn_char_offsets[LFN_CHARS_PER_ENTRY] = {
+    1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30
+};
+#define LFN_CHECKSUM_OFFSET 13
+#define LFN_TYPE_OFFSET     12
+
+/* Um nome pronto para gravar: a entrada 8.3 e, se preciso, o nome longo. */
+struct fat_name
 {
-    return pl_isalnum((unsigned char)c) || (c && strchr("!#$%&'()-@^_`{}~", c));
+    uint8_t short_name[11];
+    uint8_t nt_flags;
+    bool needs_lfn;
+    uint16_t lfn[LFN_MAX_CHARS + 1];
+    int lfn_len;                       /* em unidades UTF-16 */
+};
+
+static bool fat_valid_short_char(unsigned char c)
+{
+    return pl_isalnum(c) || (c && strchr("!#$%&'()-@^_`{}~", c));
+}
+
+/* UTF-8 → um caractere (só o plano básico, até 3 bytes). -1 se inválido. */
+static int32_t utf8_decode(const unsigned char** p)
+{
+    const unsigned char* s = *p;
+    int32_t cp;
+    int extra;
+    if (s[0] < 0x80)
+    {
+        cp = s[0];
+        extra = 0;
+    }
+    else if ((s[0] & 0xE0) == 0xC0)
+    {
+        cp = s[0] & 0x1F;
+        extra = 1;
+    }
+    else if ((s[0] & 0xF0) == 0xE0)
+    {
+        cp = s[0] & 0x0F;
+        extra = 2;
+    }
+    else
+    {
+        return -1;   /* 4 bytes (fora do plano básico) não é suportado */
+    }
+    for (int i = 1; i <= extra; i++)
+    {
+        if ((s[i] & 0xC0) != 0x80)
+        {
+            return -1;
+        }
+        cp = (cp << 6) | (s[i] & 0x3F);
+    }
+    /* codificações "longas demais" e substitutos UTF-16 são inválidos */
+    if ((extra == 1 && cp < 0x80) || (extra == 2 && cp < 0x800) || (cp >= 0xD800 && cp <= 0xDFFF))
+    {
+        return -1;
+    }
+    *p = s + 1 + extra;
+    return cp;
+}
+
+/* UTF-16 (sem substitutos) → UTF-8. -1 se não couber ou for inválido. */
+static int utf16_to_utf8(const uint16_t* in, int len, char* out, size_t size)
+{
+    size_t n = 0;
+    for (int i = 0; i < len; i++)
+    {
+        uint16_t c = in[i];
+        uint8_t bytes[3];
+        int count;
+        if (c >= 0xD800 && c <= 0xDFFF)
+        {
+            return -1;
+        }
+        if (c < 0x80)
+        {
+            bytes[0] = (uint8_t)c;
+            count = 1;
+        }
+        else if (c < 0x800)
+        {
+            bytes[0] = (uint8_t)(0xC0 | (c >> 6));
+            bytes[1] = (uint8_t)(0x80 | (c & 0x3F));
+            count = 2;
+        }
+        else
+        {
+            bytes[0] = (uint8_t)(0xE0 | (c >> 12));
+            bytes[1] = (uint8_t)(0x80 | ((c >> 6) & 0x3F));
+            bytes[2] = (uint8_t)(0x80 | (c & 0x3F));
+            count = 3;
+        }
+        if (n + (size_t)count + 1 > size)
+        {
+            return -1;
+        }
+        memcpy(out + n, bytes, (size_t)count);
+        n += (size_t)count;
+    }
+    out[n] = '\0';
+    return (int)n;
 }
 
 /*
- * "hello.txt" → "HELLO   TXT" + flags de minúsculas.
- * Só aceita nomes que cabem em 8.3 (sem nomes longos/VFAT).
+ * Regras de um nome (as do Windows): 1–255 caracteres, até 255 bytes em
+ * UTF-8, sem caracteres de controle nem  " * / : < > ? \ |, e sem terminar
+ * em ponto ou espaço. Preenche o nome em UTF-16.
  */
-static int fat_name_from_string(const char* str, uint8_t out[11], uint8_t* nt_flags)
+static int fat_parse_long_name(const char* str, struct fat_name* out)
+{
+    size_t bytes = strlen(str);
+    if (bytes == 0 || bytes >= PEACHOS_MAX_NAME || strcmp(str, ".") == 0 || strcmp(str, "..") == 0 ||
+        str[bytes - 1] == '.' || str[bytes - 1] == ' ')
+    {
+        return -EBADPATH;
+    }
+
+    const unsigned char* p = (const unsigned char*)str;
+    out->lfn_len = 0;
+    while (*p)
+    {
+        int32_t cp = utf8_decode(&p);
+        if (cp < 0x20 || cp == 0x7F || (cp < 0x80 && strchr("\"*/:<>?\\|", (int)cp)) ||
+            out->lfn_len >= LFN_MAX_CHARS)
+        {
+            return -EBADPATH;
+        }
+        out->lfn[out->lfn_len++] = (uint16_t)cp;
+    }
+    out->lfn[out->lfn_len] = 0;
+    return PEACHOS_ALL_OK;
+}
+
+/*
+ * O nome cabe EXATAMENTE em 8.3? Cabe quando base ≤ 8 e extensão ≤ 3, com
+ * caracteres permitidos e cada parte toda maiúscula ou toda minúscula (as
+ * flags do NT registram minúsculas). Devolve true e preenche a entrada 8.3.
+ * Caso contrário ("Notas.txt", "dados.json", "a b.txt"), precisa de LFN.
+ */
+static bool fat_fits_short(const char* str, uint8_t out[11], uint8_t* nt_flags)
 {
     const char* dot = strrchr(str, '.');
     size_t base_len = dot ? (size_t)(dot - str) : strlen(str);
@@ -370,48 +523,42 @@ static int fat_name_from_string(const char* str, uint8_t out[11], uint8_t* nt_fl
 
     if (base_len == 0 || base_len > 8 || ext_len > 3 || (dot && ext_len == 0))
     {
-        return -EBADPATH;
+        return false;
     }
 
     memset(out, ' ', 11);
     *nt_flags = 0;
-
-    bool base_upper = false, base_lower = false, ext_upper = false, ext_lower = false;
-    for (size_t i = 0; i < base_len; i++)
+    bool upper[2] = { false, false }, lower[2] = { false, false };
+    for (size_t i = 0; i < base_len + (dot ? 1 + ext_len : 0); i++)
     {
-        char c = str[i];
-        if (!fat_valid_name_char(c))
+        if (dot && str + i == dot)
         {
-            return -EBADPATH;
+            continue;
         }
-        base_upper |= pl_isupper((unsigned char)c);
-        base_lower |= pl_islower((unsigned char)c);
-        out[i] = (uint8_t)pl_toupper((unsigned char)c);
+        unsigned char c = (unsigned char)str[i];
+        if (!fat_valid_short_char(c))
+        {
+            return false;
+        }
+        int part = (dot && str + i > dot) ? 1 : 0;
+        upper[part] |= pl_isupper(c);
+        lower[part] |= pl_islower(c);
+        size_t at = part ? 8 + (size_t)(str + i - dot - 1) : i;
+        out[at] = (uint8_t)pl_toupper(c);
     }
-    for (size_t i = 0; i < ext_len; i++)
+    if ((upper[0] && lower[0]) || (upper[1] && lower[1]))
     {
-        char c = dot[1 + i];
-        if (!fat_valid_name_char(c))
-        {
-            return -EBADPATH;
-        }
-        ext_upper |= pl_isupper((unsigned char)c);
-        ext_lower |= pl_islower((unsigned char)c);
-        out[8 + i] = (uint8_t)pl_toupper((unsigned char)c);
+        return false;   /* caixa misturada só sobrevive num nome longo */
     }
-
-    /* Tudo minúsculo → guarda maiúsculo + flag, e o Linux/Windows mostram
-     * em minúsculas. Maiúsculas e minúsculas misturadas não cabem em 8.3
-     * sem nome longo: fica tudo maiúsculo. */
-    if (base_lower && !base_upper)
+    if (lower[0])
     {
         *nt_flags |= NT_LOWER_BASE;
     }
-    if (ext_lower && !ext_upper)
+    if (lower[1])
     {
         *nt_flags |= NT_LOWER_EXT;
     }
-    return PEACHOS_ALL_OK;
+    return true;
 }
 
 static void fat_name_to_string(const struct fat_dirent* e, char* out)
@@ -431,6 +578,16 @@ static void fat_name_to_string(const struct fat_dirent* e, char* out)
         }
     }
     out[n] = '\0';
+}
+
+static uint8_t fat_lfn_checksum(const uint8_t short_name[11])
+{
+    uint8_t sum = 0;
+    for (int i = 0; i < 11; i++)
+    {
+        sum = (uint8_t)(((sum & 1) << 7) + (sum >> 1) + short_name[i]);
+    }
+    return sum;
 }
 
 static inline uint32_t fat_entry_cluster(const struct fat_dirent* e)
@@ -513,25 +670,94 @@ static int fat_dir_write(struct fat_private* fat, uint32_t dir, uint32_t index, 
     return res < 0 ? res : fat_io(fat, pos, (void*)in, sizeof(*in), true);
 }
 
-/* Entradas que não representam arquivos para o usuário. */
-static bool fat_entry_is_hidden_kind(const struct fat_dirent* e)
+/* Uma entrada "de verdade" do diretório, já com o nome montado. */
+struct fat_entry_info
 {
-    return e->name[0] == DIRENT_DELETED || e->attr == FAT_ATTR_LFN || (e->attr & FAT_ATTR_VOLUME_ID);
+    struct fat_dirent e;            /* a entrada 8.3                              */
+    uint32_t index;                 /* posição da entrada 8.3                     */
+    uint32_t first_index;           /* primeira LFN dela (== index se não tiver)  */
+    bool has_long_name;
+    char name[PEACHOS_MAX_NAME];    /* nome longo em UTF-8, ou o 8.3              */
+};
+
+typedef int (*fat_visit_fn)(const struct fat_entry_info* info, void* ctx);
+
+/* Estado da montagem de um nome longo enquanto o diretório é percorrido. */
+struct lfn_state
+{
+    uint16_t chars[LFN_MAX_ENTRIES * LFN_CHARS_PER_ENTRY + 1];
+    int total;          /* nº de entradas LFN anunciado pela primeira (0 = nenhum) */
+    int expected;       /* próxima ordem esperada; 0 = sequência completa          */
+    uint8_t checksum;
+    uint32_t first_index;
+};
+
+static void lfn_take(struct lfn_state* s, const struct fat_dirent* e, uint32_t index)
+{
+    const uint8_t* raw = (const uint8_t*)e;
+    uint8_t order = raw[0];
+
+    if (order & LFN_LAST_FLAG)
+    {
+        int count = order & 0x1F;
+        if (count == 0 || count > LFN_MAX_ENTRIES)
+        {
+            s->total = 0;
+            return;
+        }
+        s->total = count;
+        s->expected = count;
+        s->checksum = raw[LFN_CHECKSUM_OFFSET];
+        s->first_index = index;
+    }
+
+    if (s->total == 0 || s->expected == 0 || (order & 0x1F) != s->expected ||
+        raw[LFN_CHECKSUM_OFFSET] != s->checksum)
+    {
+        s->total = 0;   /* sequência quebrada: ignora o nome longo */
+        return;
+    }
+
+    uint16_t* dst = &s->chars[(s->expected - 1) * LFN_CHARS_PER_ENTRY];
+    for (int i = 0; i < LFN_CHARS_PER_ENTRY; i++)
+    {
+        dst[i] = (uint16_t)(raw[lfn_char_offsets[i]] | (raw[lfn_char_offsets[i] + 1] << 8));
+    }
+    s->expected--;
+}
+
+/* Fecha a montagem ao chegar na entrada 8.3. true = nome longo válido. */
+static bool lfn_finish(struct lfn_state* s, const struct fat_dirent* e, char* name)
+{
+    bool ok = s->total > 0 && s->expected == 0 && fat_lfn_checksum(e->name) == s->checksum;
+    if (ok)
+    {
+        int len = 0;
+        int max = s->total * LFN_CHARS_PER_ENTRY;
+        while (len < max && s->chars[len] != 0x0000)
+        {
+            len++;
+        }
+        ok = utf16_to_utf8(s->chars, len, name, PEACHOS_MAX_NAME) > 0;
+    }
+    s->total = 0;
+    return ok;
 }
 
 /*
- * Percorre o diretório chamando visit() para cada entrada "de verdade"
- * (pula apagadas, nomes longos e o rótulo do volume; o original mostrava
- * tudo isso no ls — F09). Para quando visit() devolve != 0.
+ * Percorre o diretório chamando visit() para cada entrada "de verdade",
+ * com o nome longo já montado. Pula entradas apagadas, o rótulo do volume e
+ * nomes longos órfãos (o original mostrava tudo isso no ls — F09).
+ * Para quando visit() devolve != 0.
  */
-typedef int (*fat_visit_fn)(const struct fat_dirent* e, uint32_t index, void* ctx);
-
 static int fat_dir_foreach(struct fat_private* fat, uint32_t dir, fat_visit_fn visit, void* ctx)
 {
-    struct fat_dirent e;
+    struct lfn_state lfn = { .total = 0 };
+    struct fat_entry_info info;
+
     for (uint32_t index = 0;; index++)
     {
-        int res = fat_dir_read(fat, dir, index, &e);
+        int res = fat_dir_read(fat, dir, index, &info.e);
         if (res == -ENOENT)
         {
             return 0;
@@ -540,15 +766,36 @@ static int fat_dir_foreach(struct fat_private* fat, uint32_t dir, fat_visit_fn v
         {
             return res;
         }
-        if (e.name[0] == DIRENT_END)
+        if (info.e.name[0] == DIRENT_END)
         {
             return 0;
         }
-        if (fat_entry_is_hidden_kind(&e))
+        if (info.e.name[0] == DIRENT_DELETED)
         {
+            lfn.total = 0;
             continue;
         }
-        res = visit(&e, index, ctx);
+        if (info.e.attr == FAT_ATTR_LFN)
+        {
+            lfn_take(&lfn, &info.e, index);
+            continue;
+        }
+        if (info.e.attr & FAT_ATTR_VOLUME_ID)
+        {
+            lfn.total = 0;
+            continue;
+        }
+
+        info.index = index;
+        info.first_index = lfn.first_index;
+        info.has_long_name = lfn_finish(&lfn, &info.e, info.name);
+        if (!info.has_long_name)
+        {
+            info.first_index = index;
+            fat_name_to_string(&info.e, info.name);
+        }
+
+        res = visit(&info, ctx);
         if (res)
         {
             return res;
@@ -558,26 +805,35 @@ static int fat_dir_foreach(struct fat_private* fat, uint32_t dir, fat_visit_fn v
 
 struct find_ctx
 {
-    const uint8_t* name;
+    const char* name;
     struct fat_node* out;
     uint32_t dir;
 };
 
-static int fat_find_visit(const struct fat_dirent* e, uint32_t index, void* ctx)
+static int fat_find_visit(const struct fat_entry_info* info, void* ctx)
 {
     struct find_ctx* f = ctx;
-    if (memcmp(e->name, f->name, 11) != 0)
+    bool match = istrcmp(info->name, f->name) == 0;
+    if (!match && info->has_long_name)
+    {
+        char short_name[PEACHOS_MAX_NAME];
+        fat_name_to_string(&info->e, short_name);   /* também acha pelo apelido 8.3 */
+        match = istrcmp(short_name, f->name) == 0;
+    }
+    if (!match)
     {
         return 0;
     }
-    f->out->entry = *e;
+    f->out->entry = info->e;
     f->out->is_root = false;
     f->out->parent = f->dir;
-    f->out->index = index;
+    f->out->index = info->index;
+    f->out->first_index = info->first_index;
     return 1;
 }
 
-static int fat_find_in_dir(struct fat_private* fat, uint32_t dir, const uint8_t name[11], struct fat_node* out)
+/* Procura pelo nome longo ou pelo 8.3, sem diferenciar maiúsculas (ASCII). */
+static int fat_find_in_dir(struct fat_private* fat, uint32_t dir, const char* name, struct fat_node* out)
 {
     struct find_ctx ctx = { .name = name, .out = out, .dir = dir };
     int res = fat_dir_foreach(fat, dir, fat_find_visit, &ctx);
@@ -586,6 +842,11 @@ static int fat_find_in_dir(struct fat_private* fat, uint32_t dir, const uint8_t 
         return res;
     }
     return res == 1 ? PEACHOS_ALL_OK : -ENOENT;
+}
+
+static int fat_short_exists_visit(const struct fat_entry_info* info, void* ctx)
+{
+    return memcmp(info->e.name, ctx, 11) == 0;
 }
 
 static void fat_root_node(struct fat_node* out)
@@ -610,16 +871,7 @@ static int fat_resolve(struct fat_private* fat, struct path_part* path, struct f
         {
             return -ENOTDIR;
         }
-
-        uint8_t name[11];
-        uint8_t nt;
-        if (fat_name_from_string(part->part, name, &nt) < 0)
-        {
-            return -ENOENT;   /* um nome que não cabe em 8.3 não existe no disco */
-        }
-
-        uint32_t dir = fat_node_dir_cluster(out);
-        int res = fat_find_in_dir(fat, dir, name, out);
+        int res = fat_find_in_dir(fat, fat_node_dir_cluster(out), part->part, out);
         if (res < 0)
         {
             return res;
@@ -647,13 +899,7 @@ static int fat_resolve_parent(struct fat_private* fat, struct path_part* path,
     fat_root_node(&node);
     for (struct path_part* part = path; part != tail; part = part->next)
     {
-        uint8_t name[11];
-        uint8_t nt;
-        if (fat_name_from_string(part->part, name, &nt) < 0)
-        {
-            return -ENOENT;
-        }
-        int res = fat_find_in_dir(fat, fat_node_dir_cluster(&node), name, &node);
+        int res = fat_find_in_dir(fat, fat_node_dir_cluster(&node), part->part, &node);
         if (res < 0)
         {
             return res;
@@ -670,16 +916,142 @@ static int fat_resolve_parent(struct fat_private* fat, struct path_part* path,
 }
 
 /*
- * Grava `e` na primeira posição livre do diretório. Subdiretórios crescem
- * ganhando um cluster novo; a raiz tem tamanho fixo (-ENOSPC quando cheia).
+ * Apelido 8.3 de um nome longo, no estilo do Windows: maiúsculas, sem
+ * espaços nem pontos extras, caracteres não permitidos viram '_', até 6
+ * letras + "~N" e a extensão. N sobe até não colidir no diretório.
+ * "Arquivo de teste.txt" → "ARQUIV~1.TXT".
  */
-static int fat_dir_add(struct fat_private* fat, uint32_t dir, const struct fat_dirent* e, uint32_t* index_out)
+static int fat_make_alias(struct fat_private* fat, uint32_t dir, const char* name, uint8_t out[11])
+{
+    while (*name == '.' || *name == ' ')
+    {
+        name++;   /* ".config" → "CONFIG~1" */
+    }
+    const char* dot = strrchr(name, '.');
+
+    char base[9] = "";
+    char ext[4] = "";
+    size_t base_len = 0, ext_len = 0;
+    for (const char* p = name; *p && (!dot || p < dot); p++)
+    {
+        unsigned char c = (unsigned char)*p;
+        if (c == ' ' || c == '.' || (c & 0xC0) == 0x80)
+        {
+            continue;   /* espaços, pontos e bytes de continuação UTF-8 somem */
+        }
+        if (base_len < 8)
+        {
+            base[base_len++] = fat_valid_short_char(c) ? (char)pl_toupper(c) : '_';
+        }
+    }
+    for (const char* p = dot ? dot + 1 : ""; *p && ext_len < 3; p++)
+    {
+        unsigned char c = (unsigned char)*p;
+        if (c == ' ' || (c & 0xC0) == 0x80)
+        {
+            continue;
+        }
+        ext[ext_len++] = fat_valid_short_char(c) ? (char)pl_toupper(c) : '_';
+    }
+    if (base_len == 0)
+    {
+        base[base_len++] = '_';
+    }
+
+    for (uint32_t n = 1; n < 1000000; n++)
+    {
+        char suffix[9];
+        int suffix_len = snprintf(suffix, sizeof(suffix), "~%u", (unsigned)n);
+        size_t keep = base_len < (size_t)(8 - suffix_len) ? base_len : (size_t)(8 - suffix_len);
+
+        memset(out, ' ', 11);
+        memcpy(out, base, keep);
+        memcpy(out + keep, suffix, (size_t)suffix_len);
+        memcpy(out + 8, ext, ext_len);
+
+        int res = fat_dir_foreach(fat, dir, fat_short_exists_visit, out);
+        if (res < 0)
+        {
+            return res;
+        }
+        if (res == 0)
+        {
+            return PEACHOS_ALL_OK;
+        }
+    }
+    return -EEXIST;
+}
+
+/*
+ * Monta as entradas a gravar para `name`: só a 8.3, ou as LFN + a 8.3.
+ * `proto` traz atributos, cluster, tamanho e datas. Devolve a quantidade.
+ */
+static int fat_build_entries(struct fat_private* fat, uint32_t dir, const char* name,
+                             const struct fat_dirent* proto, struct fat_dirent* out)
+{
+    static struct fat_name parsed;   /* 520 bytes: fora da pilha do kernel */
+    int res = fat_parse_long_name(name, &parsed);
+    if (res < 0)
+    {
+        return res;
+    }
+
+    struct fat_dirent entry = *proto;
+    parsed.needs_lfn = !fat_fits_short(name, entry.name, &entry.nt_flags);
+    if (!parsed.needs_lfn)
+    {
+        out[0] = entry;
+        return 1;
+    }
+
+    res = fat_make_alias(fat, dir, name, entry.name);
+    if (res < 0)
+    {
+        return res;
+    }
+    entry.nt_flags = 0;
+
+    int count = (parsed.lfn_len + LFN_CHARS_PER_ENTRY - 1) / LFN_CHARS_PER_ENTRY;
+    uint8_t checksum = fat_lfn_checksum(entry.name);
+    for (int i = 0; i < count; i++)
+    {
+        int order = count - i;   /* a primeira gravada é a última parte do nome */
+        uint8_t* raw = (uint8_t*)&out[i];
+        memset(raw, 0, sizeof(struct fat_dirent));
+        raw[0] = (uint8_t)(order | (i == 0 ? LFN_LAST_FLAG : 0));
+        raw[11] = FAT_ATTR_LFN;
+        raw[LFN_TYPE_OFFSET] = 0;
+        raw[LFN_CHECKSUM_OFFSET] = checksum;
+        for (int k = 0; k < LFN_CHARS_PER_ENTRY; k++)
+        {
+            int at = (order - 1) * LFN_CHARS_PER_ENTRY + k;
+            /* depois do fim do nome: um 0x0000 e o resto 0xFFFF */
+            uint16_t c = at < parsed.lfn_len ? parsed.lfn[at] : (at == parsed.lfn_len ? 0x0000 : 0xFFFF);
+            raw[lfn_char_offsets[k]] = (uint8_t)(c & 0xFF);
+            raw[lfn_char_offsets[k] + 1] = (uint8_t)(c >> 8);
+        }
+    }
+    out[count] = entry;
+    return count + 1;
+}
+
+/*
+ * Grava `count` entradas CONSECUTIVAS no diretório (as LFN precisam ficar
+ * coladas na 8.3). Usa um trecho livre (apagadas ou depois do fim); um
+ * subdiretório cresce ganhando clusters, a raiz não (-ENOSPC).
+ * *last_index recebe a posição da última (a 8.3).
+ */
+static int fat_dir_add_run(struct fat_private* fat, uint32_t dir, const struct fat_dirent* entries,
+                           uint32_t count, uint32_t* last_index)
 {
     struct fat_dirent cur;
+    uint32_t run_start = 0, run_len = 0;
+    bool past_end = false;
     uint32_t index = 0;
+
     for (;; index++)
     {
-        int res = fat_dir_read(fat, dir, index, &cur);
+        int res = past_end ? PEACHOS_ALL_OK : fat_dir_read(fat, dir, index, &cur);
         if (res == -ENOENT)
         {
             break;
@@ -688,53 +1060,90 @@ static int fat_dir_add(struct fat_private* fat, uint32_t dir, const struct fat_d
         {
             return res;
         }
-        if (cur.name[0] == DIRENT_END || cur.name[0] == DIRENT_DELETED)
+        if (!past_end && cur.name[0] == DIRENT_END)
         {
-            *index_out = index;
-            return fat_dir_write(fat, dir, index, e);
+            past_end = true;   /* daqui em diante tudo está livre */
+        }
+        if (past_end)
+        {
+            /* confere se o índice ainda existe no espaço já alocado */
+            uint32_t pos;
+            res = fat_dir_entry_pos(fat, dir, index, &pos);
+            if (res == -ENOENT)
+            {
+                break;
+            }
+            if (res < 0)
+            {
+                return res;
+            }
+        }
+
+        if (past_end || cur.name[0] == DIRENT_DELETED)
+        {
+            if (run_len == 0)
+            {
+                run_start = index;
+            }
+            if (++run_len == count)
+            {
+                goto write;
+            }
+        }
+        else
+        {
+            run_len = 0;
         }
     }
 
+    /* Sem espaço contíguo suficiente: só um subdiretório pode crescer. */
     if (dir == ROOT_CLUSTER)
     {
         return -ENOSPC;
     }
-
-    uint32_t last = dir;
-    for (uint32_t next = dir; next;)
+    if (run_len == 0)
     {
-        last = next;
-        int res = fat_next_cluster(fat, last, &next);
+        run_start = index;
+    }
+    while (run_len < count)
+    {
+        uint32_t last = dir;
+        for (uint32_t next = dir; next;)
+        {
+            last = next;
+            int res = fat_next_cluster(fat, last, &next);
+            if (res < 0)
+            {
+                return res;
+            }
+        }
+        uint32_t fresh;
+        int res = fat_alloc_cluster(fat, last, &fresh);
+        if (res < 0)
+        {
+            return res;
+        }
+        run_len += fat->cluster_bytes / sizeof(struct fat_dirent);
+    }
+
+write:
+    for (uint32_t i = 0; i < count; i++)
+    {
+        int res = fat_dir_write(fat, dir, run_start + i, &entries[i]);
         if (res < 0)
         {
             return res;
         }
     }
-
-    uint32_t fresh;
-    int res = fat_alloc_cluster(fat, last, &fresh);
-    if (res < 0)
-    {
-        return res;
-    }
-    *index_out = index;
-    return fat_dir_write(fat, dir, index, e);
+    *last_index = run_start + count - 1;
+    return PEACHOS_ALL_OK;
 }
 
 static int fat_new_entry(struct fat_private* fat, uint32_t dir, const char* name, uint8_t attr,
                          uint32_t cluster, struct fat_node* out)
 {
-    struct fat_dirent e;
-    memset(&e, 0, sizeof(e));
-
-    int res = fat_name_from_string(name, e.name, &e.nt_flags);
-    if (res < 0)
-    {
-        return res;
-    }
-
     struct fat_node existing;
-    res = fat_find_in_dir(fat, dir, e.name, &existing);
+    int res = fat_find_in_dir(fat, dir, name, &existing);
     if (res == PEACHOS_ALL_OK)
     {
         return -EEXIST;   /* o original aceitava nomes duplicados (F08) */
@@ -744,52 +1153,52 @@ static int fat_new_entry(struct fat_private* fat, uint32_t dir, const char* name
         return res;
     }
 
-    e.attr = attr;
-    e.cluster_low = (uint16_t)cluster;
-    fat_stamp(&e, true);
+    struct fat_dirent proto;
+    memset(&proto, 0, sizeof(proto));
+    proto.attr = attr;
+    proto.cluster_low = (uint16_t)cluster;
+    fat_stamp(&proto, true);
+
+    static struct fat_dirent entries[LFN_MAX_ENTRIES + 1];
+    int count = fat_build_entries(fat, dir, name, &proto, entries);
+    if (count < 0)
+    {
+        return count;
+    }
 
     uint32_t index;
-    res = fat_dir_add(fat, dir, &e, &index);
+    res = fat_dir_add_run(fat, dir, entries, (uint32_t)count, &index);
     if (res < 0)
     {
         return res;
     }
 
-    out->entry = e;
+    out->entry = entries[count - 1];
     out->is_root = false;
     out->parent = dir;
     out->index = index;
+    out->first_index = index + 1 - (uint32_t)count;
     return PEACHOS_ALL_OK;
 }
 
-/*
- * Apaga a entrada `index` (marca 0xE5). Se ela tinha nome longo (criada no
- * Linux/Windows), as entradas LFN ficam logo antes e também são apagadas;
- * senão o fsck reclamaria de nomes longos órfãos.
- */
-static int fat_delete_entry(struct fat_private* fat, uint32_t dir, uint32_t index)
+/* Apaga a entrada 8.3 e as LFN dela (o trecho [first_index, index]). */
+static int fat_delete_entry(struct fat_private* fat, uint32_t dir, uint32_t first_index, uint32_t index)
 {
-    struct fat_dirent e;
-    int res = fat_dir_read(fat, dir, index, &e);
-    if (res < 0)
+    for (uint32_t i = first_index; i <= index; i++)
     {
-        return res;
-    }
-    e.name[0] = DIRENT_DELETED;
-    res = fat_dir_write(fat, dir, index, &e);
-
-    for (uint32_t i = index; res == PEACHOS_ALL_OK && i > 0; i--)
-    {
-        struct fat_dirent lfn;
-        if (fat_dir_read(fat, dir, i - 1, &lfn) < 0 || lfn.attr != FAT_ATTR_LFN ||
-            lfn.name[0] == DIRENT_DELETED)
+        struct fat_dirent e;
+        int res = fat_dir_read(fat, dir, i, &e);
+        if (res == PEACHOS_ALL_OK)
         {
-            break;
+            e.name[0] = DIRENT_DELETED;
+            res = fat_dir_write(fat, dir, i, &e);
         }
-        lfn.name[0] = DIRENT_DELETED;
-        res = fat_dir_write(fat, dir, i - 1, &lfn);
+        if (res < 0)
+        {
+            return res;
+        }
     }
-    return res;
+    return PEACHOS_ALL_OK;
 }
 
 static struct fat_file* fat_find_open(struct fat_private* fat, uint32_t dir, uint32_t index)
@@ -1221,16 +1630,17 @@ struct readdir_ctx
     uint32_t found_index;
 };
 
-static int fat_readdir_visit(const struct fat_dirent* e, uint32_t index, void* ctx)
+static int fat_readdir_visit(const struct fat_entry_info* info, void* ctx)
 {
     struct readdir_ctx* r = ctx;
-    if (index < r->start)
+    if (info->index < r->start)
     {
         return 0;
     }
 
+    const struct fat_dirent* e = &info->e;
     memset(r->out, 0, sizeof(*r->out));
-    fat_name_to_string(e, r->out->name);
+    strlcpy(r->out->name, info->name, sizeof(r->out->name));
     r->out->size = e->size;
     r->out->mdate = e->mdate;
     r->out->mtime = e->mtime;
@@ -1243,7 +1653,7 @@ static int fat_readdir_visit(const struct fat_dirent* e, uint32_t index, void* c
     {
         r->out->flags |= PEACHOS_STAT_READ_ONLY;
     }
-    r->found_index = index;
+    r->found_index = info->index;
     return 1;
 }
 
@@ -1299,15 +1709,8 @@ static int fat16_mkdir(struct disk* disk, struct path_part* path)
         return res;
     }
 
-    uint8_t check[11];
-    uint8_t nt;
-    res = fat_name_from_string(name, check, &nt);
-    if (res < 0)
-    {
-        return res;
-    }
     struct fat_node existing;
-    res = fat_find_in_dir(fat, parent, check, &existing);
+    res = fat_find_in_dir(fat, parent, name, &existing);
     if (res == PEACHOS_ALL_OK)
     {
         return -EEXIST;
@@ -1355,8 +1758,9 @@ static int fat16_mkdir(struct disk* disk, struct path_part* path)
     return res;
 }
 
-static int fat_count_visit(const struct fat_dirent* e, uint32_t index, void* ctx)
+static int fat_count_visit(const struct fat_entry_info* info, void* ctx)
 {
+    const struct fat_dirent* e = &info->e;
     bool is_dot = e->name[0] == '.' && (e->name[1] == ' ' || (e->name[1] == '.' && e->name[2] == ' '));
     if (!is_dot)
     {
@@ -1415,7 +1819,7 @@ static int fat16_unlink(struct disk* disk, struct path_part* path)
         }
     }
 
-    return fat_delete_entry(fat, node.parent, node.index);
+    return fat_delete_entry(fat, node.parent, node.first_index, node.index);
 }
 
 /*
@@ -1443,34 +1847,32 @@ static int fat16_rename(struct disk* disk, struct path_part* from, struct path_p
         return res;
     }
 
-    struct fat_dirent moved = src.entry;
-    res = fat_name_from_string(name, moved.name, &moved.nt_flags);
-    if (res < 0)
+    /* O destino não pode existir, a não ser que seja o próprio arquivo com
+     * outra caixa ("notas.txt" → "Notas.txt"). */
+    struct fat_node existing;
+    res = fat_find_in_dir(fat, parent, name, &existing);
+    if (res == PEACHOS_ALL_OK && (existing.parent != src.parent || existing.index != src.index))
+    {
+        return -EEXIST;
+    }
+    if (res < 0 && res != -ENOENT)
     {
         return res;
     }
 
-    struct fat_node existing;
-    res = fat_find_in_dir(fat, parent, moved.name, &existing);
-    if (res == PEACHOS_ALL_OK)
+    static struct fat_dirent entries[LFN_MAX_ENTRIES + 1];
+    int count = fat_build_entries(fat, parent, name, &src.entry, entries);
+    if (count < 0)
     {
-        if (existing.parent != src.parent || existing.index != src.index)
-        {
-            return -EEXIST;
-        }
-        /* Mesmo nome 8.3 (só mudou a caixa): atualiza no lugar. */
-        return fat_dir_write(fat, src.parent, src.index, &moved);
+        return count;
     }
-    if (res != -ENOENT)
-    {
-        return res;
-    }
+    struct fat_dirent moved = entries[count - 1];
 
     uint32_t new_index;
-    res = fat_dir_add(fat, parent, &moved, &new_index);
+    res = fat_dir_add_run(fat, parent, entries, (uint32_t)count, &new_index);
     if (res == PEACHOS_ALL_OK)
     {
-        res = fat_delete_entry(fat, src.parent, src.index);
+        res = fat_delete_entry(fat, src.parent, src.first_index, src.index);
     }
     if (res < 0)
     {

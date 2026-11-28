@@ -191,16 +191,46 @@ O volume guarda a lista de `struct fat_file` abertas. Com ela:
 Ainda não há coordenação entre dois `open` do **mesmo** arquivo para escrita:
 cada um tem a sua cópia do tamanho e do primeiro cluster.
 
-## 6.5 Nomes 8.3 e minúsculas
+## 6.5 Nomes: 8.3 e nomes longos (VFAT)
 
-O driver só **cria** nomes que cabem em 8.3 (até 8 caracteres, ponto, até 3).
-`nota.txt` vira `NOTA    TXT` com as flags NT `0x18`. É assim que o Windows e
-o Linux guardam nomes minúsculos sem precisar de LFN, e eles mostram
-`nota.txt`. Caixa mista (`Nota.txt`) não tem como ser guardada sem LFN e fica
-`NOTA.TXT`. A busca não diferencia maiúsculas de minúsculas.
+Todo arquivo tem uma entrada **8.3**. Quando o nome cabe nela, só ela é
+gravada:
 
-Nomes longos criados por outros sistemas são **lidos** pelo nome curto que o
-sistema gerou (ex.: `Nome Comprido.txt` → `NOMECO~1.TXT`).
+- `NOTA.TXT` vira `NOTA    TXT`;
+- `nota.txt` vira `NOTA    TXT` com as flags NT `0x18` (minúsculas). É assim
+  que o Windows e o Linux guardam nomes minúsculos sem nome longo.
+
+Quando não cabe (mais de 8+3 caracteres, espaços, vários pontos, caixa
+misturada como `Notas.txt`, acentos), o driver grava **entradas LFN** logo
+antes da entrada 8.3, cada uma com 13 caracteres UTF-16:
+
+```
+índice  entrada                          conteúdo
+  10    LFN ordem 2 | 0x40 (a última)    "o.txt" + 0x0000 + 0xFFFF...
+  11    LFN ordem 1                      "Relatorio Fin"
+  12    8.3  RELATO~1 TXT  cluster=9     o arquivo de verdade
+```
+
+- A entrada 8.3 recebe um **apelido** gerado no estilo do Windows: 6 letras
+  do nome, `~N` e a extensão (`RELATO~1.TXT`). `N` sobe até não colidir no
+  diretório (`DOCUME~1`, `DOCUME~2`...).
+- Cada LFN guarda um **checksum** do nome 8.3. Na leitura, uma sequência só
+  vale se as ordens descerem certinho até 1 e o checksum bater. Se um
+  sistema antigo renomeou só a 8.3, o nome longo órfão é ignorado.
+- As entradas precisam ficar **contíguas**: `fat_dir_add_run` procura um
+  trecho livre do tamanho certo e, num subdiretório, aumenta o diretório se
+  preciso. A raiz tem tamanho fixo.
+- Apagar e renomear tratam o trecho inteiro (`first_index` até a 8.3).
+
+A busca aceita o nome longo **ou** o apelido, sem diferenciar maiúsculas
+(`cat "lista de compras.txt"` acha `Lista de Compras.txt`). Os nomes são
+**UTF-8** dentro do PeachOS (ABI v1) e UTF-16 no disco. Regras de nome (as do
+Windows): até 255 caracteres, sem `" * / : < > ? \ |` nem caracteres de
+controle, sem terminar em ponto ou espaço. O caminho inteiro tem limite de
+256 bytes.
+
+A tela VGA usa a fonte CP437, não UTF-8: letras acentuadas aparecem trocadas
+na tela, mas corretas no disco e na serial.
 
 ## 6.6 Disco e cache (`src/disk/disk.c`)
 

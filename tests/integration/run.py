@@ -161,6 +161,29 @@ def edicao_e_historico(vm: PeachVM) -> None:
 
 
 @test
+def nomes_longos(vm: PeachVM) -> None:
+    """VFAT: espaços, caixa mista e nomes além do 8.3, do shell até o disco."""
+    expect(vm.run('mkdir "Meus Documentos"').strip() == "", "mkdir com espaço")
+    vm.run('echo leite e pao > "Meus Documentos/Lista de Compras.txt"')
+    contains(vm.run('ls "Meus Documentos"'), "Lista de Compras.txt")
+    vm.run('cd "meus documentos"')                         # sem diferenciar caixa
+    # Como no Linux com FAT: o cwd guarda o caminho como foi digitado.
+    expect(vm.run("pwd").strip() == "0:/meus documentos", "cwd como digitado")
+    expect(vm.run('cat "lista de compras.txt"') == "leite e pao\n", "cat por nome longo")
+    vm.run('mv "Lista de Compras.txt" pacote-1.0.0-1.pkg')
+    contains(vm.run("ls"), "pacote-1.0.0-1.pkg")
+    vm.run("cd /")
+    contains(vm.run('mkdir "Meus Documentos"'), "ja existe")
+    expect(vm.poweroff() == 0, "poweroff")
+    fsck = subprocess.run(["fsck.fat", "-n", str(vm.image)], capture_output=True, text=True)
+    expect(fsck.returncode == 0, "fsck.fat com nomes longos", fsck.stdout + fsck.stderr)
+    env = {"MTOOLS_SKIP_CHECK": "1", "PATH": "/usr/bin:/bin"}
+    mtype = subprocess.run(["mtype", "-i", str(vm.image), "::/Meus Documentos/pacote-1.0.0-1.pkg"],
+                           capture_output=True, text=True, env=env)
+    expect(mtype.stdout == "leite e pao\n", "mtools lê o nome longo", mtype.stdout + mtype.stderr)
+
+
+@test
 def diretorio_atual(vm: PeachVM) -> None:
     vm.run("mkdir X")
     vm.run("mkdir X/Y")

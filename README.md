@@ -72,9 +72,10 @@ No PeachOS, digite `help`. Para sair, `poweroff`.
   bloqueio em teclado/sleep/filho, CPU em `hlt` quando ociosa, primeiro e
   segundo plano, `Ctrl+C`, `kill`, códigos de saída. Um programa que falha
   morre sozinho, com a causa explicada.
-- **Arquivos**: VFS + FAT16 com leitura, escrita, `append`, `mkdir` e `rm` em
-  qualquer nível, diretório atual e caminhos relativos, datas pelo relógio
-  CMOS. O resultado passa no `fsck.fat` do Linux.
+- **Arquivos**: VFS + FAT16 com nomes longos (VFAT, UTF-8), leitura,
+  escrita, `append`, `mkdir`, `rm` e `mv` em qualquer nível, diretório atual
+  e caminhos relativos, datas pelo relógio CMOS. O resultado passa no
+  `fsck.fat` do Linux.
 - **Dispositivos**: terminal VGA com rolagem, teclado PS/2, porta serial
   (espelho da tela e entrada de teclado), timer, desligar/reiniciar.
 - **Userland**: libpeach (API estilo POSIX, `malloc` com heap próprio,
@@ -102,12 +103,13 @@ Tudo em [`docs/`](docs/README.md):
 ## Qualidade
 
 - Compila com `-Wall -Wextra -Werror` (e mais) em `-O2`, sem nenhum aviso.
-- **525 verificações unitárias**: o código do kernel e da libpeach roda no
+- **634 verificações unitárias**: o código do kernel e da libpeach roda no
   Linux em 32 bits sob AddressSanitizer e UBSan (heap, alocador `malloc`,
   strings, `printf`, caminhos, ELF, terminal ANSI e FAT16). O driver FAT16 é
   testado contra imagens do `mkfs.fat` e conferido por `fsck.fat` e `mtools`.
-- **18 testes de integração**: o sistema boota no QEMU e é operado pela
-  serial, cobrindo arquivos, `mv`/`cp`, edição de linha, processos, falhas,
+- **19 testes de integração**: o sistema boota no QEMU e é operado pela
+  serial, cobrindo arquivos, nomes longos, `mv`/`cp`, edição de linha,
+  processos, falhas,
   `Ctrl+C`, vazamento de memória, testes internos (`selftest`) e a
   consistência do disco depois de desligar.
 - CI no GitHub Actions com a mesma imagem Docker.

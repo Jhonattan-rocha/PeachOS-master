@@ -11,6 +11,7 @@
 #include "tests/unit/stubs.h"
 #include "fs/file.h"
 #include "status.h"
+#include "lib/string.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -175,7 +176,10 @@ TEST(readdir_skips_lfn_and_label)
     vfs_close(fd);
     CHECK(strstr(names, "DOCS|") != NULL);
     CHECK(strstr(names, "hello.txt|") != NULL);   /* minúsculas via flags NT */
-    CHECK(strstr(names, "NOMECO~1.TXT|") != NULL); /* nome curto gerado pelo mtools */
+    CHECK(strstr(names, "Nome Comprido.txt|") != NULL); /* nome longo gravado pelo mtools */
+    char buf[8] = { 0 };
+    CHECK_EQ(read_all("0:/NOMECO~1.TXT", buf, sizeof(buf)), 5);   /* o apelido 8.3 também abre */
+    CHECK_EQ(read_all("0:/nome comprido.TXT", buf, sizeof(buf)), 5); /* sem diferenciar caixa */
     CHECK(strstr(names, "TESTE") == NULL);        /* rótulo do volume */
 }
 
@@ -187,7 +191,9 @@ TEST(errors)
     CHECK_EQ(vfs_open("0:/DOCS", "w"), -EISDIR);
     CHECK_EQ(vfs_open("0:/x", "rw"), -EINVARG);
     CHECK_EQ(vfs_open("9:/x", "r"), -ENODEV);
-    CHECK_EQ(vfs_open("0:/nome_longo_demais.txt", "w"), -EBADPATH);
+    CHECK_EQ(vfs_open("0:/dois:pontos.txt", "w"), -EBADPATH);   /* caractere proibido */
+    CHECK_EQ(vfs_open("0:/termina-em-ponto.", "w"), -EBADPATH);
+    CHECK_EQ(vfs_open("0:/termina-em-espaco ", "w"), -EBADPATH);
     CHECK_EQ(vfs_read(9999, buf, 1), -EBADF);
     int fd = vfs_open("0:/DOCS", "r");
     CHECK_EQ(vfs_read(fd, buf, 1), -EISDIR);
@@ -308,7 +314,7 @@ TEST(rename_files_and_dirs)
     CHECK_EQ(vfs_rename("0:/MV/DEST/c.txt", "0:/MV/DEST"), -EEXIST);
     CHECK_EQ(vfs_rename("0:/", "0:/x"), -EPERM);
     CHECK_EQ(vfs_rename("0:/MV/DEST/c.txt", "1:/x"), -ENODEV);
-    CHECK_EQ(vfs_rename("0:/MV/DEST/c.txt", "0:/MV/nome_comprido.txt"), -EBADPATH);
+    CHECK_EQ(vfs_rename("0:/MV/DEST/c.txt", "0:/MV/a*b.txt"), -EBADPATH);
 
     /* Arquivo aberto: rm recusa; rename mantém a escrita no lugar certo. */
     int fd = vfs_open("0:/MV/DEST/c.txt", "a");
@@ -327,6 +333,131 @@ TEST(rename_files_and_dirs)
     snprintf(cmd, sizeof(cmd),
              "MTOOLS_SKIP_CHECK=1 mtype -i %s ::/PASTA3/dentro.txt | grep -qx conteudo", image_path);
     CHECK(system(cmd) == 0);
+    CHECK(fsck_ok());
+}
+
+/* Nomes longos (VFAT): criar, ler, procurar, renomear e apagar. */
+TEST(long_names)
+{
+    char buf[64];
+    CHECK_EQ(vfs_mkdir("0:/Pasta Com Nome Longo"), 0);
+    CHECK_EQ(vfs_mkdir("0:/pasta com nome longo"), -EEXIST);         /* sem diferenciar caixa */
+
+    const char* names[] = {
+        "Relatorio Final.txt",          /* espaço e caixa mista            */
+        "dados.json",                   /* extensão de 4 letras            */
+        "Notas.txt",                    /* caixa mista que cabia em 8.3    */
+        "exatamente13c",                /* 13 caracteres: 1 LFN cheia      */
+        "catorze-chars",                /* 13 também, com hífen            */
+        "quatorze chars",               /* 14: 2 entradas LFN              */
+        "Relatório ção.txt",            /* UTF-8 (2 bytes por acento)      */
+        "pacote-1.0.0-1.pkg",           /* vários pontos                   */
+    };
+    char path[PEACHOS_MAX_PATH];
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    {
+        snprintf(path, sizeof(path), "0:/Pasta Com Nome Longo/%s", names[i]);
+        CHECK_EQ(write_all(path, "w", names[i], (uint32_t)strlen(names[i])), (int)strlen(names[i]));
+    }
+
+    /* readdir devolve exatamente os nomes gravados */
+    int fd = vfs_open("0:/PASTA COM NOME LONGO", "r");
+    CHECK(fd > 0);
+    struct peachos_dirent e;
+    int found = 0;
+    while (vfs_readdir(fd, &e) == 1)
+    {
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        {
+            found += strcmp(e.name, names[i]) == 0;
+        }
+    }
+    vfs_close(fd);
+    CHECK_EQ(found, (int)(sizeof(names) / sizeof(names[0])));
+
+    /* conteúdo de volta, inclusive procurando com outra caixa */
+    memset(buf, 0, sizeof(buf));
+    CHECK_EQ(read_all("0:/pasta com nome longo/RELATORIO FINAL.TXT", buf, sizeof(buf)), 19);
+    CHECK_STR(buf, "Relatorio Final.txt");
+
+    /* apelidos 8.3 únicos para nomes parecidos */
+    CHECK_EQ(write_all("0:/Pasta Com Nome Longo/Documento A.txt", "w", "A", 1), 1);
+    CHECK_EQ(write_all("0:/Pasta Com Nome Longo/Documento B.txt", "w", "B", 1), 1);
+    memset(buf, 0, sizeof(buf));
+    CHECK_EQ(read_all("0:/Pasta Com Nome Longo/DOCUME~2.TXT", buf, sizeof(buf)), 1);
+    CHECK_STR(buf, "B");
+
+    /* 200 caracteres = 16 entradas LFN; o caminho inteiro tem limite de 256 */
+    char longest[300];
+    strcpy(longest, "0:/");
+    memset(longest + 3, 'n', 200);
+    longest[3 + 200] = '\0';
+    CHECK_EQ(vfs_mkdir(longest), 0);
+    struct peachos_stat st;
+    CHECK_EQ(vfs_stat_path(longest, &st), 0);
+    CHECK_EQ(vfs_unlink(longest), 0);
+    memset(longest + 3, 'n', 260);
+    longest[3 + 260] = '\0';
+    CHECK_EQ(vfs_mkdir(longest), -EBADPATH);           /* passa do limite de caminho */
+
+    /* renomear: só a caixa, para nome longo, e entre diretórios */
+    CHECK_EQ(write_all("0:/Pasta Com Nome Longo/notas2.txt", "w", "n", 1), 1);
+    CHECK_EQ(vfs_rename("0:/Pasta Com Nome Longo/notas2.txt", "0:/Pasta Com Nome Longo/Notas2.txt"), 0);
+    CHECK_EQ(vfs_rename("0:/Pasta Com Nome Longo/Notas2.txt", "0:/Um nome bem mais comprido.txt"), 0);
+    CHECK_EQ(read_all("0:/um nome bem mais comprido.txt", buf, sizeof(buf)), 1);
+    fd = vfs_open("0:/Pasta Com Nome Longo", "r");
+    int notas2 = 0;
+    while (vfs_readdir(fd, &e) == 1)
+    {
+        notas2 += istrcmp(e.name, "notas2.txt") == 0;
+    }
+    vfs_close(fd);
+    CHECK_EQ(notas2, 0);
+    CHECK(fsck_ok());
+
+    /* mtools lê os nomes longos que NÓS gravamos */
+    disk_mock_save(image_path);
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd),
+             "MTOOLS_SKIP_CHECK=1 mtype -i %s '::/Pasta Com Nome Longo/Relatorio Final.txt' "
+             "| grep -qx 'Relatorio Final.txt'", image_path);
+    CHECK(system(cmd) == 0);
+
+    /* apagar tudo: as entradas LFN somem junto (o fsck reclamaria de órfãs) */
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    {
+        snprintf(path, sizeof(path), "0:/Pasta Com Nome Longo/%s", names[i]);
+        CHECK_EQ(vfs_unlink(path), 0);
+    }
+    CHECK_EQ(vfs_unlink("0:/Pasta Com Nome Longo/Documento A.txt"), 0);
+    CHECK_EQ(vfs_unlink("0:/Pasta Com Nome Longo/Documento B.txt"), 0);
+    CHECK_EQ(vfs_unlink("0:/Pasta Com Nome Longo"), 0);
+    CHECK_EQ(vfs_unlink("0:/Um nome bem mais comprido.txt"), 0);
+    CHECK(fsck_ok());
+}
+
+/* Muitos nomes longos: as sequências LFN atravessam o limite entre
+ * clusters do diretório (64 entradas por cluster). */
+TEST(long_names_fill_directory)
+{
+    CHECK_EQ(vfs_mkdir("0:/MUITOSLONGOS"), 0);
+    char path[96];
+    for (int i = 0; i < 60; i++)
+    {
+        snprintf(path, sizeof(path), "0:/MUITOSLONGOS/arquivo de numero %03d.txt", i);
+        CHECK_EQ(write_all(path, "w", "z", 1), 1);
+    }
+    int fd = vfs_open("0:/MUITOSLONGOS", "r");
+    struct peachos_dirent e;
+    int count = 0;
+    while (vfs_readdir(fd, &e) == 1)
+    {
+        count += strncmp(e.name, "arquivo de numero ", 18) == 0;
+    }
+    vfs_close(fd);
+    CHECK_EQ(count, 60);
+    char buf[4] = { 0 };
+    CHECK_EQ(read_all("0:/MUITOSLONGOS/arquivo de numero 059.txt", buf, sizeof(buf)), 1);
     CHECK(fsck_ok());
 }
 
@@ -354,7 +485,7 @@ TEST(unlink_files_and_dirs)
     CHECK_EQ(vfs_unlink("0:/NOVA"), 0);
     CHECK_EQ(vfs_unlink("0:/NOVA"), -ENOENT);
     /* arquivo com nome longo: as entradas LFN também são apagadas */
-    CHECK_EQ(vfs_unlink("0:/NOMECO~1.TXT"), 0);
+    CHECK_EQ(vfs_unlink("0:/Nome Comprido.txt"), 0);   /* as entradas LFN somem junto */
     CHECK(fsck_ok());
 }
 
@@ -402,6 +533,8 @@ int main(void)
     RUN(write_append_truncate);
     RUN(directory_grows);
     RUN(rename_files_and_dirs);
+    RUN(long_names);
+    RUN(long_names_fill_directory);
     RUN(root_full);
     RUN(unlink_files_and_dirs);
     RUN(cross_check_with_mtools);
