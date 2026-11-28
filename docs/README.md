@@ -22,6 +22,12 @@ Leia na ordem; cada um assume os anteriores.
 - [Análise do código original](bugs/ANALISE.md) — os 47 problemas
   encontrados, com arquivo:linha, correção e o teste que cobre cada um.
 
+## Desenhos (decisões de longo prazo)
+
+- [Gerenciador de pacotes](design/gerenciador-de-pacotes.md) — o que precisa
+  ser decidido agora para não travar a evolução: formato do pacote, versões,
+  banco de instalados, hierarquia de diretórios, ABI.
+
 ## Desenvolvimento
 
 - [Guia de desenvolvimento](DESENVOLVIMENTO.md) — ambiente Docker, testes,

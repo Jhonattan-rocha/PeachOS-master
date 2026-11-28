@@ -28,23 +28,31 @@ limite de 256 alocações por processo: um índice de pacotes estouraria isso.
 
 ## Etapa 2 — Pacotes locais
 
-- ⬜ **Formato `.pkg`**: um arquivo *tar* (ustar) com um manifesto `PKGINFO`
-  (nome, versão, descrição, dependências) e os arquivos a instalar.
-- ⬜ **`tools/mkpkg.py`**: gera pacotes no host a partir de
-  `programs/<nome>/` + `package.ini`.
-- ⬜ **Leitor de tar na libpeach**.
-- ⬜ **`pkg`**: `install ARQUIVO.PKG`, `remove`, `list`, `info`, com o banco
-  de instalados em `0:/VAR/PKG/` (lista de arquivos de cada pacote, para
-  remover tudo depois).
+O desenho completo, com as decisões que precisam valer por muito tempo
+(formato, versões, banco, ABI), está em
+[design/gerenciador-de-pacotes.md](design/gerenciador-de-pacotes.md).
+
+- ⬜ **2a — Nomes longos (VFAT) no FAT16**: ler e criar nomes além do 8.3.
+  Pré-requisito: nomes de pacote e o banco de instalados não cabem em 8.3.
+- ⬜ **2b — ABI v1 congelada**: nomes e caminhos de 256 bytes,
+  `PEACHOS_ABI_VERSION`, `SYS_UNAME`. Depois disso, só mudanças aditivas.
+- ⬜ **2c — `libpkg`**: manifesto `.PKGINFO`, comparação de versões, leitor de
+  tar, SHA-256 e banco de instalados, compilando para o PeachOS e para o
+  Linux (testes no host).
+- ⬜ **2d — `mkpkg.py` e imagem montada pelo `pkg --root`**: o sistema base
+  vira pacote desde o primeiro boot.
+- ⬜ **2e — `pkg` no PeachOS**: `install ARQUIVO`, `remove`, `list`, `info`,
+  `files`, `owns`, `verify`.
 
 ## Etapa 3 — Repositório
 
 - ⬜ **Segundo disco**: detecção dos discos ATA (`IDENTIFY`, mestre/escravo),
   montado como `1:/`. O QEMU recebe um disco extra com o repositório.
-- ⬜ **Índice** (`INDEX`) com versões e dependências; `pkg update`,
-  `pkg install NOME`, `pkg upgrade`, resolução de dependências.
-- ⬜ **Integridade**: CRC32 ou SHA-256 de cada pacote, conferido antes de
-  instalar.
+- ⬜ **Índice** com versões, dependências e SHA-256 de cada pacote;
+  `pkg update`, `pkg install NOME`, `pkg upgrade`, resolução de dependências.
+- ⬜ **Diário de transações**: o `pkg` desfaz ou completa uma instalação
+  interrompida por queda de energia.
+- ⬜ **Assinatura** do índice (ed25519).
 
 ## Etapa 4 — Rede
 
@@ -59,7 +67,6 @@ limite de 256 alocações por processo: um índice de pacotes estouraria isso.
 
 - ⬜ Alocador de tamanhos variáveis para `kmalloc` pequenos (hoje cada
   alocação gasta pelo menos 4 KiB).
-- ⬜ Nomes longos (VFAT/LFN) também na escrita.
 - ⬜ Rolagem para trás (Shift+PgUp) no terminal.
 - ⬜ Redirecionamento para programas externos (`hello > saida.txt`): herdar
   descritores em `SYS_SYSTEM`.
