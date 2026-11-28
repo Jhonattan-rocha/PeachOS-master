@@ -185,6 +185,74 @@ char* strrchr(const char* str, int c)
     }
 }
 
+char* strncat(char* restrict dest, const char* restrict src, size_t n)
+{
+    char* d = dest + strlen(dest);
+    size_t i = 0;
+    for (; i < n && src[i]; i++)
+    {
+        d[i] = src[i];
+    }
+    d[i] = '\0';
+    return dest;
+}
+
+char* strstr(const char* haystack, const char* needle)
+{
+    size_t len = strlen(needle);
+    if (len == 0)
+    {
+        return (char*)haystack;
+    }
+    for (; *haystack; haystack++)
+    {
+        if (*haystack == *needle && strncmp(haystack, needle, len) == 0)
+        {
+            return (char*)haystack;
+        }
+    }
+    return NULL;
+}
+
+size_t strspn(const char* str, const char* accept)
+{
+    size_t n = 0;
+    while (str[n] && strchr(accept, str[n]))
+    {
+        n++;
+    }
+    return n;
+}
+
+size_t strcspn(const char* str, const char* reject)
+{
+    size_t n = 0;
+    while (str[n] && !strchr(reject, str[n]))
+    {
+        n++;
+    }
+    return n;
+}
+
+char* strpbrk(const char* str, const char* accept)
+{
+    str += strcspn(str, accept);
+    return *str ? (char*)str : NULL;
+}
+
+void* memchr(const void* ptr, int c, size_t n)
+{
+    const uint8_t* p = ptr;
+    for (size_t i = 0; i < n; i++)
+    {
+        if (p[i] == (uint8_t)c)
+        {
+            return (void*)(p + i);
+        }
+    }
+    return NULL;
+}
+
 size_t strlcpy(char* restrict dest, const char* restrict src, size_t size)
 {
     size_t src_len = strlen(src);

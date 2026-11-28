@@ -18,6 +18,14 @@
 #define strcat    pl_strcat
 #define strchr    pl_strchr
 #define strrchr   pl_strrchr
+#define strncat   pl_strncat
+#define strstr    pl_strstr
+#define strpbrk   pl_strpbrk
+#define strspn    pl_strspn
+#define strcspn   pl_strcspn
+#define memchr    pl_memchr
+#define strtol    pl_strtol
+#define strtoul   pl_strtoul
 #define strlcpy   pl_strlcpy
 #define strlcat   pl_strlcat
 #define vsnprintf pl_vsnprintf

@@ -2,6 +2,7 @@
 #define PEACHOS_STDLIB_H
 
 #include <stddef.h>
+#include "lib/convert.h"   /* strtol, strtoul */
 
 /**
  * Alocador de memória da libpeach (stdlib/malloc.c).

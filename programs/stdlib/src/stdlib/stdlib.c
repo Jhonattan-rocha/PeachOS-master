@@ -2,6 +2,9 @@
 #include "peachos.h"
 #include "lib/ctype.h"
 #include "lib/printf.h"
+#include "errno.h"
+
+int errno = 0;
 
 void abort(void)
 {

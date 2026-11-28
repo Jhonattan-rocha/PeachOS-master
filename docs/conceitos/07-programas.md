@@ -90,9 +90,11 @@ Biblioteca estática (`build/programs/libpeach.a`) ligada em todo programa.
 | Header | Conteúdo |
 |---|---|
 | `peachos.h` | todas as syscalls, com nomes POSIX (`open`, `read`, `write`, `close`, `lseek`, `stat`, `fstat`, `readdir`, `mkdir`, `unlink`, `chdir`, `getcwd`, `getpid`, `kill`, `exit`, `msleep`...) e as do curso (`print`, `peachos_getkey`, `peachos_malloc`, `peachos_system`...) |
-| `stdio/stdio.h` | `printf`, `dprintf(fd, ...)`, `puts`, `putchar`, `getchar` |
+| `stdio/stdio.h` | `printf`, `dprintf(fd, ...)`, `puts`, `putchar`, `getchar` e arquivos com buffer: `FILE*`, `fopen`, `fgets`, `fgetc`, `fread`, `fwrite`, `fputs`, `fprintf`, `fseek`, `ftell`, `feof`, `fclose`, `stdin`/`stdout`/`stderr` |
 | `stdlib/stdlib.h` | `malloc`, `free`, `realloc`, `calloc` (heap via `sbrk`, veja [memória](02-memoria.md#o-malloc-dos-programas)), `malloc_check`, `atoi`, `itoa`, `abs`, `exit`, `abort` |
-| `string/string.h` | tudo de `lib/string.h` + `strtok` |
+| `string/string.h` | tudo de `lib/string.h` (inclui `strstr`, `strspn`, `strcspn`, `memchr`...) + `strtok`, `strdup`, `strndup` |
+| `errno.h` | `errno`: o motivo da última falha de `fopen` e companhia |
+| `ctype.h` | `isdigit`, `isspace`, `toupper`... (nomes padrão) |
 | `lib/ctype.h` | `pl_isdigit`, `pl_toupper`... |
 | `peachos/types.h` | structs da ABI (`peachos_stat`, `peachos_dirent`...) |
 
@@ -102,7 +104,35 @@ O `printf` dos programas e o `kprintf` do kernel usam **o mesmo código**
 Os stubs de syscall são gerados pela macro `SYSCALL nome, número, nº_args`
 em `peachos.asm`. Os detalhes estão em [syscalls](05-syscalls.md).
 
-## 7.5 Listando um diretório
+## 7.5 Lendo um arquivo linha a linha
+
+```c
+#include "stdio/stdio.h"
+#include "errno.h"
+
+FILE* f = fopen("0:/DOCS/hello.txt", "r");
+if (!f)
+{
+    printf("erro: %s\n", peachos_strerror(errno));
+    return 1;
+}
+char line[128];
+while (fgets(line, sizeof(line), f))
+{
+    printf("> %s", line);
+}
+fclose(f);
+```
+
+`fgets` não faz uma syscall por caractere: o `FILE` lê 512 bytes de uma vez
+(`BUFSIZ`) e entrega daí. Na escrita é o mesmo, e os dados vão para o disco
+quando o buffer enche, no `fflush` ou no `fclose`. **Esquecer o `fclose`
+perde o que estava no buffer.**
+
+Quando `stdin` é o console, `fgets(buf, n, stdin)` lê uma linha inteira com
+eco e Backspace, como um terminal Unix.
+
+## 7.6 Listando um diretório
 
 ```c
 int fd = open("0:/BIN", "r");
@@ -116,7 +146,7 @@ while (readdir(fd, &e) > 0)
 close(fd);
 ```
 
-## 7.6 Depurando um programa
+## 7.7 Depurando um programa
 
 ```sh
 ./peach debug
@@ -129,7 +159,7 @@ Durante o `debug` a tela do sistema fica num VNC: conecte um cliente VNC
 (Remmina, TigerVNC, `vncviewer`...) em `localhost:5900` e digite `hello` no
 shell. O GDB para no `main` do programa, mostrando o código-fonte.
 
-## 7.7 Os programas que vêm com o sistema
+## 7.8 Os programas que vêm com o sistema
 
 | Programa | Para quê |
 |---|---|

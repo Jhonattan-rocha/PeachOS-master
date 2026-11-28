@@ -221,6 +221,13 @@ def selftest_malloc(vm: PeachVM) -> None:
 
 
 @test
+def selftest_arquivos(vm: PeachVM) -> None:
+    """FILE*: fprintf/fgets/fread/fwrite/fseek/ftell contra o disco real."""
+    out = vm.run("selftest files", timeout=60)
+    contains(out, "files    ok", " 0 falhas")
+
+
+@test
 def poweroff_e_disco_consistente(vm: PeachVM) -> None:
     """O que o PeachOS grava é lido pelo Linux e passa no fsck."""
     vm.run("mkdir SALVO")

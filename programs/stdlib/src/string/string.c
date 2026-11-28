@@ -1,4 +1,22 @@
 #include "string/string.h"
+#include "stdlib/stdlib.h"
+
+char* strdup(const char* str)
+{
+    return strndup(str, (size_t)-1);
+}
+
+char* strndup(const char* str, size_t max)
+{
+    size_t len = strnlen(str, max);
+    char* copy = malloc(len + 1);
+    if (copy)
+    {
+        memcpy(copy, str, len);
+        copy[len] = '\0';
+    }
+    return copy;
+}
 
 /*
  * O original só usava a string nova se a análise anterior tivesse ido até o

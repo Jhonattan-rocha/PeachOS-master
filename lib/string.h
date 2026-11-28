@@ -27,6 +27,13 @@ char* strcat(char* restrict dest, const char* restrict src);
 char* strchr(const char* str, int c);
 char* strrchr(const char* str, int c);
 
+char* strncat(char* restrict dest, const char* restrict src, size_t n);
+char* strstr(const char* haystack, const char* needle);
+char* strpbrk(const char* str, const char* accept);
+size_t strspn(const char* str, const char* accept);
+size_t strcspn(const char* str, const char* reject);
+void* memchr(const void* ptr, int c, size_t n);
+
 /**
  * Copia no máximo size-1 bytes e SEMPRE termina com '\0' (se size > 0).
  * Devolve strlen(src): se o retorno for >= size, houve truncamento.

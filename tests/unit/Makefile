@@ -19,7 +19,7 @@ CFLAGS := -m32 -std=gnu11 -g -O1 -fno-omit-frame-pointer \
           -I$(ROOT)/src -I$(ROOT)/include -I$(ROOT)
 LDFLAGS := -m32 -fsanitize=address,undefined
 
-LIB     := $(ROOT)/lib/string.c $(ROOT)/lib/printf.c $(ROOT)/lib/strerror.c
+LIB     := $(ROOT)/lib/string.c $(ROOT)/lib/printf.c $(ROOT)/lib/strerror.c $(ROOT)/lib/convert.c
 STUBS   := stubs.c $(ROOT)/src/memory/heap/heap.c
 
 SRC_heap    := $(ROOT)/src/memory/heap/heap.c $(LIB)

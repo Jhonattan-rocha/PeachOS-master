@@ -16,8 +16,8 @@ limite de 256 alocações por processo: um índice de pacotes estouraria isso.
 
 - ✅ **Heap de usuário de verdade**: syscall `sbrk` e um `malloc`/`free`/
   `realloc`/`calloc` na libpeach com lista livre e junção de blocos vizinhos.
-- ⬜ **Arquivos com buffer**: `FILE*`, `fopen`, `fgets`, `fread`, `fwrite`,
-  `fprintf`; mais funções de string (`strdup`, `strstr`...).
+- ✅ **Arquivos com buffer**: `FILE*`, `fopen`, `fgets`, `fread`, `fwrite`,
+  `fprintf`; mais funções de string (`strdup`, `strstr`, `strtol`...).
 - ⬜ **`mv` e `cp`**: syscall `rename` no FAT16 (inclusive mover diretórios,
   atualizando o `..`) e cópia de arquivos no shell.
 - ⬜ **Shell confortável**: histórico com ↑/↓, edição com ←/→, Home, End e

@@ -13,6 +13,7 @@
 #include "stdio/stdio.h"
 #include "stdlib/stdlib.h"
 #include "string/string.h"
+#include "errno.h"
 
 static int checks = 0;
 static int failures = 0;
@@ -109,6 +110,105 @@ static void test_malloc(void)
 
 /* ------------------------------------------------------------------------ */
 
+#define TEXT_FILE "0:/STTEXT.TXT"
+#define BIN_FILE  "0:/STBIN.DAT"
+
+static void test_files(void)
+{
+    /* Texto com fprintf, atravessando várias vezes o buffer de 512 bytes. */
+    FILE* f = fopen(TEXT_FILE, "w");
+    CHECK(f != NULL);
+    if (!f)
+    {
+        return;
+    }
+    for (int i = 0; i < 200; i++)
+    {
+        fprintf(f, "linha %d de teste\n", i);
+    }
+    CHECK(fclose(f) == 0);
+
+    f = fopen(TEXT_FILE, "r");
+    CHECK(f != NULL);
+    char line[64];
+    char expected[64];
+    int lines = 0, mismatches = 0;
+    while (fgets(line, sizeof(line), f))
+    {
+        snprintf(expected, sizeof(expected), "linha %d de teste\n", lines);
+        mismatches += strcmp(line, expected) != 0;
+        lines++;
+    }
+    CHECK(lines == 200);
+    CHECK(mismatches == 0);
+    CHECK(feof(f) && !ferror(f));
+    fclose(f);
+
+    /* Binário em pedaços desalinhados. */
+    enum { SIZE = 10000 };
+    static unsigned char data[SIZE], back[SIZE];
+    for (int i = 0; i < SIZE; i++)
+    {
+        data[i] = (unsigned char)(i * 7 + 3);
+    }
+    f = fopen(BIN_FILE, "wb");
+    for (int i = 0; i < SIZE; i += 7)
+    {
+        fwrite(data + i, 1, (size_t)(SIZE - i < 7 ? SIZE - i : 7), f);
+    }
+    fclose(f);
+
+    f = fopen(BIN_FILE, "rb");
+    size_t got = 0, n;
+    while ((n = fread(back + got, 1, 13, f)) > 0)
+    {
+        got += n;
+    }
+    CHECK(got == SIZE);
+    CHECK(memcmp(data, back, SIZE) == 0);
+
+    /* fseek/ftell levam o buffer em conta. */
+    CHECK(fseek(f, 5000, PEACHOS_SEEK_SET) == 0);
+    CHECK(ftell(f) == 5000);
+    CHECK(fgetc(f) == data[5000]);
+    unsigned char ten[10];
+    fread(ten, 1, 10, f);
+    CHECK(ftell(f) == 5011);
+    rewind(f);
+    CHECK(fgetc(f) == data[0]);
+    fclose(f);
+
+    /* "a" acrescenta no fim. */
+    f = fopen(TEXT_FILE, "a");
+    fputs("ultima\n", f);
+    fclose(f);
+    struct peachos_stat st;
+    CHECK(stat(TEXT_FILE, &st) == 0);
+    f = fopen(TEXT_FILE, "r");
+    fseek(f, -7, PEACHOS_SEEK_END);
+    CHECK(fgets(line, sizeof(line), f) && strcmp(line, "ultima\n") == 0);
+    fclose(f);
+
+    /* Erros vêm em errno. */
+    errno = 0;
+    CHECK(fopen("0:/NAO/EXISTE.TXT", "r") == NULL && errno == ENOENT);
+    CHECK(fopen(TEXT_FILE, "x") == NULL && errno == EINVARG);
+
+    /* Funções de texto usadas para ler manifestos. */
+    char* copy = strdup("nome=editor");
+    CHECK(copy && strcmp(copy, "nome=editor") == 0);
+    CHECK(strstr(copy, "=") == copy + 4);
+    free(copy);
+    char* end;
+    CHECK(strtol("1.20", &end, 10) == 1 && *end == '.');
+
+    unlink(TEXT_FILE);
+    unlink(BIN_FILE);
+    CHECK(stat(TEXT_FILE, &st) < 0);
+}
+
+/* ------------------------------------------------------------------------ */
+
 struct group
 {
     const char* name;
@@ -117,6 +217,7 @@ struct group
 
 static const struct group groups[] = {
     { "malloc", test_malloc },
+    { "files",  test_files },
 };
 
 int main(int argc, char** argv)

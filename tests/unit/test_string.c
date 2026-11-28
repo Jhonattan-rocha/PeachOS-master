@@ -3,6 +3,8 @@
 #include "tests/unit/test.h"
 #include "lib/string.h"
 #include "lib/ctype.h"
+#include "lib/convert.h"
+#include <limits.h>
 
 TEST(lengths)
 {
@@ -90,6 +92,51 @@ TEST(ctype)
     CHECK(pl_isspace('\t') && !pl_isspace('x'));
 }
 
+TEST(search_extras)
+{
+    const char* manifest = "nome=editor\nversao=1.2.0\n";
+    CHECK(strstr(manifest, "versao=") == manifest + 12);
+    CHECK(strstr(manifest, "") == manifest);
+    CHECK(strstr(manifest, "autor") == NULL);
+    CHECK(strstr("aab", "ab") != NULL);          /* recomeça depois de um falso início */
+    CHECK_EQ(strspn("   x", " "), 3);
+    CHECK_EQ(strcspn("chave=valor", "="), 5);
+    CHECK_EQ(strcspn("semigual", "="), 8);
+    const char* list = "a,b;c";
+    CHECK(strpbrk(list, ";,") == list + 1);
+    CHECK(strpbrk("abc", "xyz") == NULL);
+    const char bytes[] = { 1, 2, 0, 3 };
+    CHECK(memchr(bytes, 3, sizeof(bytes)) == bytes + 3);
+    CHECK(memchr(bytes, 9, sizeof(bytes)) == NULL);
+
+    char buf[12] = "abc";
+    strncat(buf, "defghij", 4);
+    CHECK_STR(buf, "abcdefg");
+}
+
+TEST(number_conversion)
+{
+    char* end;
+    CHECK_EQ(strtol("  42xyz", &end, 10), 42);
+    CHECK_STR(end, "xyz");
+    CHECK_EQ(strtol("-17", NULL, 10), -17);
+    CHECK_EQ(strtol("+8", NULL, 10), 8);
+    CHECK_EQ(strtol("0x1F", NULL, 0), 31);
+    CHECK_EQ(strtol("0755", NULL, 0), 493);
+    CHECK_EQ(strtol("ff", NULL, 16), 255);
+    CHECK_EQ(strtol("101", NULL, 2), 5);
+    CHECK_EQ(strtol("99999999999", NULL, 10), LONG_MAX);     /* satura */
+    CHECK_EQ(strtol("-99999999999", NULL, 10), LONG_MIN);
+    CHECK_EQ(strtoul("4294967295", NULL, 10), 4294967295UL);
+    CHECK_EQ(strtoul("4294967296", NULL, 10), ULONG_MAX);
+
+    const char* none = "abc";
+    CHECK_EQ(strtol(none, &end, 10), 0);
+    CHECK(end == none);                                       /* nenhum dígito */
+    CHECK_EQ(strtol("0x", &end, 16), 0);                      /* "0" lido, "x" sobra */
+    CHECK_STR(end, "x");
+}
+
 int main(void)
 {
     RUN(lengths);
@@ -98,5 +145,7 @@ int main(void)
     RUN(search);
     RUN(memory);
     RUN(ctype);
+    RUN(search_extras);
+    RUN(number_conversion);
     return test_summary("string");
 }
