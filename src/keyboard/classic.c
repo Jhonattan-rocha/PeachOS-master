@@ -4,8 +4,10 @@
 #include "idt/idt.h"
 #include "io/io.h"
 #include "lib/ctype.h"
+#include "peachos/keys.h"
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 static bool shift_pressed = false;
 static bool ctrl_pressed = false;
@@ -114,10 +116,18 @@ static void classic_keyboard_handle_interrupt(struct interrupt_frame* frame)
     }
     if (was_extended)
     {
-        /* Setas e afins ainda não têm uso; Enter do teclado numérico sim. */
-        if (code == 0x1C)
+        /* Teclas estendidas (prefixo 0xE0) → códigos de peachos/keys.h */
+        static const struct { uint8_t scancode; uint8_t key; } extended_keys[] = {
+            { 0x48, KEY_UP },   { 0x50, KEY_DOWN }, { 0x4B, KEY_LEFT }, { 0x4D, KEY_RIGHT },
+            { 0x47, KEY_HOME }, { 0x4F, KEY_END },  { 0x53, KEY_DELETE },
+            { 0x49, KEY_PGUP }, { 0x51, KEY_PGDN }, { 0x1C, '\n' },   /* Enter do teclado numérico */
+        };
+        for (size_t i = 0; i < sizeof(extended_keys) / sizeof(extended_keys[0]); i++)
         {
-            keyboard_push('\n');
+            if (extended_keys[i].scancode == code)
+            {
+                keyboard_push((char)extended_keys[i].key);
+            }
         }
         return;
     }

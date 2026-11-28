@@ -142,6 +142,24 @@ def mv_e_cp(vm: PeachVM) -> None:
 
 
 @test
+def edicao_e_historico(vm: PeachVM) -> None:
+    """Teclas especiais chegam pela serial como sequências ANSI."""
+    up, down, left, home, delete = "\x1b[A", "\x1b[B", "\x1b[D", "\x1b[H", "\x1b[3~"
+    vm.run("echo um")
+    vm.run("echo dois")
+    expect(vm.run(up + up).strip() == "um", "↑↑ deveria repetir 'echo um'")
+    expect(vm.run(up).strip() == "um", "a linha repetida também entra no histórico")
+    expect(vm.run("echo abc" + left + left + "X").strip() == "aXbc", "inserir no meio")
+    expect(vm.run("cho oi" + home + "e").strip() == "oi", "Home")
+    expect(vm.run("echo abcd" + left + delete).strip() == "abc", "Delete")
+    expect(vm.run("echo ab\bc").strip() == "ac", "Backspace")
+    expect(vm.run("lixo\x15echo limpo").strip() == "limpo", "Ctrl+U")
+    expect(vm.run("echo pendente" + up + down).strip() == "pendente", "↓ volta ao texto digitado")
+    vm.run("ls > lista.txt")
+    expect("\x1b" not in vm.run("cat lista.txt"), "ls redirecionado não grava cores")
+
+
+@test
 def diretorio_atual(vm: PeachVM) -> None:
     vm.run("mkdir X")
     vm.run("mkdir X/Y")

@@ -21,6 +21,11 @@ int peachos_getkeyblock(void)
 
 int peachos_terminal_readline(char* out, int max, bool output_while_typing)
 {
+    if (output_while_typing)
+    {
+        return peachos_readline(out, max, NULL);
+    }
+
     int len = 0;
     for (;;)
     {

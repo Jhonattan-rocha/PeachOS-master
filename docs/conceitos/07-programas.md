@@ -132,7 +132,49 @@ perde o que estava no buffer.**
 Quando `stdin` é o console, `fgets(buf, n, stdin)` lê uma linha inteira com
 eco e Backspace, como um terminal Unix.
 
-## 7.6 Listando um diretório
+## 7.6 Terminal: cores, cursor e edição de linha
+
+O terminal entende as sequências **ANSI** mais comuns, as mesmas de um
+terminal Linux. O kernel as interpreta na tela VGA
+(`src/video/terminal.c`) e a serial as repassa ao terminal do host, então os
+dois lados mostram a mesma coisa:
+
+```c
+printf("\x1b[1;32mok\x1b[0m\n");    /* "ok" em verde claro */
+printf("\x1b[31merro\x1b[0m\n");     /* vermelho */
+printf("\x1b[2J\x1b[H");              /* limpa a tela e volta ao topo */
+```
+
+| Sequência | Efeito |
+|---|---|
+| `ESC[nA` `ESC[nB` `ESC[nC` `ESC[nD` | move o cursor n posições ↑ ↓ → ← |
+| `ESC[l;cH` | cursor na linha l, coluna c (a partir de 1) |
+| `ESC[K` / `ESC[2K` | apaga até o fim da linha / a linha inteira |
+| `ESC[J` / `ESC[2J` | apaga até o fim da tela / a tela inteira |
+| `ESC[0m` | cores normais |
+| `ESC[1m` | cor clara |
+| `ESC[30–37m` / `ESC[40–47m` / `ESC[90–97m` | frente / fundo / frente clara |
+
+Para ler uma linha com edição, use `peachos_readline`:
+
+```c
+static struct peachos_history history;   /* opcional: NULL desliga */
+char line[PEACHOS_LINE_MAX];
+printf("nome> ");
+peachos_readline(line, sizeof(line), &history);
+```
+
+O usuário edita com ← →, Home, End, Backspace, Delete, `Ctrl+A`/`E` (início e
+fim), `Ctrl+U`/`K` (apagar até o início e até o fim) e navega no histórico
+com ↑ ↓. Para redesenhar a linha, a função não precisa saber qual é o prompt:
+ela volta o cursor até o começo do texto com `ESC[nD`, reescreve e apaga o
+resto com `ESC[K`. Linhas maiores que 80 colunas ainda não são redesenhadas
+corretamente.
+
+As teclas especiais chegam como códigos de `peachos/keys.h` (`KEY_UP`...) para
+quem lê o teclado diretamente com `peachos_getkeyblock()`.
+
+## 7.7 Listando um diretório
 
 ```c
 int fd = open("0:/BIN", "r");
@@ -146,7 +188,7 @@ while (readdir(fd, &e) > 0)
 close(fd);
 ```
 
-## 7.7 Depurando um programa
+## 7.8 Depurando um programa
 
 ```sh
 ./peach debug
@@ -159,7 +201,7 @@ Durante o `debug` a tela do sistema fica num VNC: conecte um cliente VNC
 (Remmina, TigerVNC, `vncviewer`...) em `localhost:5900` e digite `hello` no
 shell. O GDB para no `main` do programa, mostrando o código-fonte.
 
-## 7.8 Os programas que vêm com o sistema
+## 7.9 Os programas que vêm com o sistema
 
 | Programa | Para quê |
 |---|---|

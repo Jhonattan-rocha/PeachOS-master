@@ -23,6 +23,7 @@ from pathlib import Path
 # a saída do `blank` ("[X 3] ") não é confundida com um prompt.
 PROMPT = re.compile(r"\d:/[^\n>\[\]]*> ")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+ANSI_PARTIAL = re.compile(r"\x1b(\[[0-9;]*)?$")   # sequência ainda chegando
 
 
 class VMError(AssertionError):
@@ -35,7 +36,8 @@ class PeachVM:
         self.image = self.workdir / "os.img"
         shutil.copy(image, self.image)       # cada sessão escreve na sua cópia
         self.keep_image = keep_image
-        self.output = ""                      # tudo que a serial mostrou
+        self.raw = ""                         # tudo que a serial mandou
+        self.output = ""                      # o mesmo, sem sequências ANSI
         self.proc = subprocess.Popen(
             [qemu, "-m", "128M",
              "-drive", f"file={self.image},format=raw,if=ide,index=0",
@@ -51,9 +53,11 @@ class PeachVM:
         if not ready:
             return ""
         data = self.proc.stdout.read() or b""
-        text = ANSI.sub("", data.decode("latin-1").replace("\r", ""))
-        self.output += text
-        return text
+        self.raw += data.decode("latin-1").replace("\r", "")
+        # Filtra o texto acumulado: uma sequência pode chegar partida em
+        # duas leituras. O que já foi filtrado não muda (só o final cresce).
+        self.output = ANSI_PARTIAL.sub("", ANSI.sub("", self.raw))
+        return data.decode("latin-1")
 
     def wait_for(self, pattern: str | re.Pattern, timeout: float = 15.0, start: int = 0) -> re.Match:
         regex = re.compile(pattern) if isinstance(pattern, str) else pattern
@@ -87,14 +91,17 @@ class PeachVM:
         return self.output
 
     def run(self, command: str, timeout: float = 15.0) -> str:
-        """Digita um comando e devolve a saída dele (sem eco nem prompt)."""
+        """Digita um comando e devolve a saída dele (sem eco nem prompt).
+
+        O eco do que foi digitado termina na quebra de linha que o shell
+        imprime ao receber o Enter; a saída do comando vai dali até o próximo
+        prompt. (Com teclas de edição, o eco não é igual ao texto enviado.)
+        """
         start = len(self.output)
         self.send(command + "\n")
-        match = self.wait_for(PROMPT, timeout, start=start + len(command))
-        out = self.output[start:match.start()]
-        # Remove o eco do comando (primeira linha).
-        lines = out.split("\n", 1)
-        return lines[1] if len(lines) > 1 else ""
+        newline = self.wait_for(r"\n", timeout, start=start)
+        match = self.wait_for(PROMPT, timeout, start=newline.end())
+        return self.output[newline.end():match.start()]
 
     def poweroff(self, timeout: float = 15.0) -> int:
         self.send("poweroff\n")

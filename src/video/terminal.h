@@ -11,6 +11,7 @@
  */
 
 #include <stdint.h>
+#include <stdbool.h>
 
 #define VGA_WIDTH  80
 #define VGA_HEIGHT 25
@@ -28,10 +29,24 @@ enum vga_color
 void terminal_init(void);
 void terminal_clear(void);
 
-/** Escreve um caractere tratando '\n', '\r', '\b' (apaga) e '\t'. */
+/**
+ * Escreve um caractere tratando '\n', '\r', '\b' (apaga), '\t' e as
+ * sequências ANSI mais comuns:
+ *
+ *   ESC[nA ESC[nB ESC[nC ESC[nD   move o cursor n células (↑ ↓ → ←)
+ *   ESC[l;cH                      posiciona o cursor (1-based)
+ *   ESC[K / ESC[2K                apaga até o fim da linha / a linha inteira
+ *   ESC[J / ESC[2J                apaga até o fim da tela / a tela inteira
+ *   ESC[...m                      cores: 0 normal, 1 claro, 30–37 frente,
+ *                                 40–47 fundo, 90–97 frente clara
+ */
 void terminal_putchar(char c);
 
 void terminal_set_color(uint8_t color);
 uint8_t terminal_get_color(void);
+void terminal_get_cursor(uint16_t* row, uint16_t* col);
+
+/** Testes de host: desenha num buffer comum em vez de 0xB8000. */
+void terminal_use_buffer(uint16_t* buffer);
 
 #endif

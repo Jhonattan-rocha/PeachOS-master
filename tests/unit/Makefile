@@ -30,13 +30,14 @@ SRC_elf     := $(ROOT)/src/loader/formats/elfloader.c $(STUBS) $(LIB)
 SRC_fat16   := $(ROOT)/src/fs/fat/fat16.c $(ROOT)/src/fs/file.c $(ROOT)/src/fs/pparser.c \
                disk_mock.c $(STUBS) $(LIB)
 SRC_malloc  := $(ROOT)/programs/stdlib/src/stdlib/malloc.c $(LIB)
+SRC_terminal := $(ROOT)/src/video/terminal.c $(LIB)
 
 # O malloc da libpeach tem os mesmos nomes da libc do Linux: renomeia.
 EXTRA_malloc := -I$(ROOT)/programs/stdlib/src \
                 -Dmalloc=pl_malloc -Dfree=pl_free -Drealloc=pl_realloc -Dcalloc=pl_calloc \
                 -Dsbrk=pl_sbrk -Dexit=pl_exit -Dprint=pl_print -Dabort=pl_abort
 
-TESTS := heap string printf pparser elf fat16 malloc
+TESTS := heap string printf pparser elf fat16 malloc terminal
 BINS  := $(addprefix $(BUILD)/test_,$(TESTS))
 
 .PHONY: all run clean

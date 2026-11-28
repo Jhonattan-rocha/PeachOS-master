@@ -154,5 +154,19 @@ Os dois chamam `keyboard_push(c)` (`src/keyboard/keyboard.c`), que coloca o
 caractere no buffer do **processo em primeiro plano** e o acorda se estava
 esperando tecla. `Ctrl+C` (0x03) encerra o processo em primeiro plano.
 
+**Teclas especiais.** Setas, Home, End, Delete, PgUp e PgDn não têm código
+ASCII. Os dois drivers as traduzem para a mesma faixa `0x80–0x88`
+(`include/peachos/keys.h`):
+
+| Tecla | Teclado PS/2 (scancode) | Serial (sequência ANSI) | Código |
+|---|---|---|---|
+| ↑ ↓ → ← | `E0 48` `E0 50` `E0 4D` `E0 4B` | `ESC[A` `ESC[B` `ESC[C` `ESC[D` | `KEY_UP`... |
+| Home / End | `E0 47` / `E0 4F` | `ESC[H` / `ESC[F` (ou `ESC[1~` / `ESC[4~`) | `KEY_HOME` / `KEY_END` |
+| Delete | `E0 53` | `ESC[3~` | `KEY_DELETE` |
+
+O driver serial guarda o estado da sequência entre um byte e outro (`ESC`,
+depois `[`, depois número e letra), porque cada byte chega numa interrupção
+separada.
+
 > **Bug K01 (original):** a IRQ do teclado lia a porta `0x60` **duas** vezes
 > "para limpar a fila", e o segundo scancode se perdia quando havia dois.

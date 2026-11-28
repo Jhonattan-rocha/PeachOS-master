@@ -24,8 +24,24 @@ void peachos_putchar(char c);
 int peachos_getkey(void);
 /** Espera uma tecla. */
 int peachos_getkeyblock(void);
-/** Lê uma linha com eco e Backspace; devolve o tamanho. */
+/** Lê uma linha com eco e Backspace; devolve o tamanho. (API do curso) */
 int peachos_terminal_readline(char* out, int max, bool output_while_typing);
+
+#define PEACHOS_HISTORY_SIZE 16
+#define PEACHOS_LINE_MAX     256
+
+struct peachos_history
+{
+    char lines[PEACHOS_HISTORY_SIZE][PEACHOS_LINE_MAX];
+    int count;
+};
+
+/**
+ * Lê uma linha com edição (← → Home End Delete Ctrl+A/E/U/K) e histórico
+ * (↑ ↓). @p history pode ser NULL. A linha é acrescentada ao histórico.
+ * Devolve o tamanho; não imprime o '\n' final.
+ */
+int peachos_readline(char* out, int max, struct peachos_history* history);
 void clear(void);
 
 /* ---- Memória ---------------------------------------------------------- */

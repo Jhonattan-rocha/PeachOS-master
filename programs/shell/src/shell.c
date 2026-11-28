@@ -95,7 +95,16 @@ static void ls_print(int out, const struct peachos_dirent* e, bool long_format)
     }
     if (e->flags & PEACHOS_STAT_DIRECTORY)
     {
-        dprintf(out, "  <DIR>     %s\n", e->name);
+        /* Diretórios em azul claro (ANSI vale na tela e na serial), mas só na
+         * tela: `ls > arquivo` não deve gravar códigos de cor. */
+        if (out == PEACHOS_STDOUT)
+        {
+            dprintf(out, "  <DIR>     \x1b[1;34m%s\x1b[0m\n", e->name);
+        }
+        else
+        {
+            dprintf(out, "  <DIR>     %s\n", e->name);
+        }
     }
     else
     {
@@ -494,7 +503,8 @@ static int cmd_help(struct command* cmd)
         snprintf(usage, sizeof(usage), "%s %s", builtins[i].name, builtins[i].usage);
         dprintf(cmd->out, "  %-22s %s\n", usage, builtins[i].help);
     }
-    dprintf(cmd->out, "\nProgramas: qualquer outro nome roda 0:/BIN/<nome>.elf (ls 0:/BIN).\n");
+    dprintf(cmd->out, "\nEdicao: setas, Home, End, Delete; historico com cima/baixo.\n");
+    dprintf(cmd->out, "Programas: qualquer outro nome roda 0:/BIN/<nome>.elf (ls 0:/BIN).\n");
     dprintf(cmd->out, "Termine a linha com & para rodar em segundo plano.\n");
     dprintf(cmd->out, "Ctrl+C encerra o programa em primeiro plano.\n");
     return 0;
@@ -662,6 +672,8 @@ static int execute(char* line)
     return run_program(&cmd);
 }
 
+static struct peachos_history history;
+
 int main(int argc, char** argv)
 {
     print("Bem-vindo ao PeachOS! Digite 'help' para ver os comandos.\n\n");
@@ -674,9 +686,9 @@ int main(int argc, char** argv)
         {
             strlcpy(cwd, "?", sizeof(cwd));
         }
-        printf("%s> ", cwd);
+        printf("\x1b[1;32m%s\x1b[0m> ", cwd);   /* cwd em verde claro */
 
-        peachos_terminal_readline(line, sizeof(line), true);
+        peachos_readline(line, sizeof(line), &history);
         print("\n");
         last_status = execute(line);
     }

@@ -21,8 +21,10 @@ limite de 256 alocações por processo: um índice de pacotes estouraria isso.
 - ✅ **`mv` e `cp`**: syscall `rename` no FAT16 (inclusive mover diretórios,
   atualizando o `..`) e cópia de arquivos no shell; `rm` de arquivo aberto
   é recusado.
-- ⬜ **Shell confortável**: histórico com ↑/↓, edição com ←/→, Home, End e
+- ✅ **Shell confortável**: histórico com ↑/↓, edição com ←/→, Home, End e
   Delete; sequências ANSI no terminal (também dão cores).
+
+**Etapa 1 concluída.**
 
 ## Etapa 2 — Pacotes locais
 

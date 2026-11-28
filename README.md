@@ -77,8 +77,10 @@ No PeachOS, digite `help`. Para sair, `poweroff`.
   CMOS. O resultado passa no `fsck.fat` do Linux.
 - **Dispositivos**: terminal VGA com rolagem, teclado PS/2, porta serial
   (espelho da tela e entrada de teclado), timer, desligar/reiniciar.
-- **Userland**: libpeach (API estilo POSIX + `printf`), shell com
-  redirecionamento `>`/`>>` e `&`, e os programas `hello`, `blank` e `crash`.
+- **Userland**: libpeach (API estilo POSIX, `malloc` com heap próprio,
+  `FILE*` com buffer, `printf`), shell com histórico e edição de linha,
+  cores ANSI, `mv`/`cp`, redirecionamento `>`/`>>` e `&`, e os programas
+  `hello`, `blank`, `crash` e `selftest`.
 
 ## Documentação
 
