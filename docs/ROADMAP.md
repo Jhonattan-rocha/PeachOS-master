@@ -32,10 +32,10 @@ O desenho completo, com as decisões que precisam valer por muito tempo
 (formato, versões, banco, ABI), está em
 [design/gerenciador-de-pacotes.md](design/gerenciador-de-pacotes.md).
 
-- ⬜ **2a — Nomes longos (VFAT) no FAT16**: ler e criar nomes além do 8.3.
+- ✅ **2a — ABI v1 congelada**: nomes, caminhos e argumentos de 256 bytes,
+  `PEACHOS_ABI_VERSION`, `SYS_UNAME`. Daqui em diante, só mudanças aditivas.
+- ⬜ **2b — Nomes longos (VFAT) no FAT16**: ler e criar nomes além do 8.3.
   Pré-requisito: nomes de pacote e o banco de instalados não cabem em 8.3.
-- ⬜ **2b — ABI v1 congelada**: nomes e caminhos de 256 bytes,
-  `PEACHOS_ABI_VERSION`, `SYS_UNAME`. Depois disso, só mudanças aditivas.
 - ⬜ **2c — `libpkg`**: manifesto `.PKGINFO`, comparação de versões, leitor de
   tar, SHA-256 e banco de instalados, compilando para o PeachOS e para o
   Linux (testes no host).

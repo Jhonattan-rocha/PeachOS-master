@@ -463,6 +463,19 @@ static int cmd_reboot(struct command* cmd)
     reboot();
 }
 
+static int cmd_uname(struct command* cmd)
+{
+    struct peachos_uname info;
+    int res = uname(&info);
+    if (res < 0)
+    {
+        return fail("uname", NULL, res);
+    }
+    dprintf(cmd->out, "%s %s %s (ABI %u, %u syscalls)\n", info.sysname, info.release,
+            info.machine, (unsigned)info.abi_version, (unsigned)info.syscall_count);
+    return 0;
+}
+
 static int cmd_status(struct command* cmd)
 {
     dprintf(cmd->out, "%d\n", last_status);
@@ -486,6 +499,7 @@ static const struct builtin builtins[] = {
     { "mem",      cmd_mem,      "",              "uso de memoria do kernel" },
     { "sleep",    cmd_sleep,    "ms",            "espera alguns milissegundos" },
     { "status",   cmd_status,   "",              "codigo de saida do ultimo comando" },
+    { "uname",    cmd_uname,    "",              "versao do sistema e da ABI" },
     { "clear",    cmd_clear,    "",              "limpa a tela" },
     { "exit",     cmd_exit,     "[codigo]",      "encerra o shell" },
     { "poweroff", cmd_poweroff, "",              "desliga a maquina" },

@@ -18,6 +18,15 @@
  * Nunca reutilize um número: acrescente no fim.
  */
 
+/**
+ * Versão da ABI. A v1 está CONGELADA: syscalls e structs existentes não
+ * mudam de número, argumentos nem significado. Só se ACRESCENTA (syscalls
+ * novas no fim, structs novas). Uma mudança incompatível exigiria a v2 e o
+ * kernel passaria a atender as duas. Pacotes declaram `abi = N` e o
+ * gerenciador de pacotes recusa os que precisam de uma ABI mais nova.
+ */
+#define PEACHOS_ABI_VERSION 1
+
 enum peachos_syscall
 {
     SYS_SUM = 0,         /**< (int a, int b) → a + b              [teste do curso] */
@@ -54,6 +63,7 @@ enum peachos_syscall
     SYS_REBOOT,          /**< () — reinicia a máquina                              */
     SYS_SBRK,            /**< (int increment) → break anterior; cresce/encolhe o heap */
     SYS_RENAME,          /**< (const char* from, const char* to) — renomeia ou move */
+    SYS_UNAME,           /**< (struct peachos_uname* out) — sistema, versão, ABI */
     SYS_COUNT
 };
 

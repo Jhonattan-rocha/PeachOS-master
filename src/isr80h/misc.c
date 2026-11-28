@@ -53,6 +53,22 @@ int isr80h_command_sleep(struct task* task)
     task_run_next();
 }
 
+/* SYS_UNAME(out): identificação do sistema e da ABI. */
+int isr80h_command_uname(struct task* task)
+{
+    uint32_t out_ptr;
+    SYSCALL_ARG(task, 0, out_ptr);
+
+    struct peachos_uname info;
+    memset(&info, 0, sizeof(info));
+    strlcpy(info.sysname, "PeachOS", sizeof(info.sysname));
+    strlcpy(info.release, PEACHOS_VERSION, sizeof(info.release));
+    strlcpy(info.machine, "i686", sizeof(info.machine));
+    info.abi_version = PEACHOS_ABI_VERSION;
+    info.syscall_count = SYS_COUNT;
+    return copy_to_user(task, (void*)out_ptr, &info, sizeof(info));
+}
+
 int isr80h_command_poweroff(struct task* task)
 {
     power_off();

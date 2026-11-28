@@ -3,6 +3,7 @@
 #include "task/process.h"
 #include "task/uaccess.h"
 #include "fs/pparser.h"
+#include "memory/heap/kheap.h"
 #include "lib/string.h"
 #include "lib/printf.h"
 #include "status.h"
@@ -88,27 +89,38 @@ int isr80h_command_system(struct task* task)
     SYSCALL_ARG(task, 0, node_ptr);
     SYSCALL_ARG(task, 1, flags);
 
-    char argv[PEACHOS_MAX_ARGUMENTS][PEACHOS_MAX_ARGUMENT];
+    /* 16 × 256 bytes: grande demais para a pilha do kernel (16 KiB). */
+    char (*argv)[PEACHOS_MAX_ARGUMENT] = kmalloc(PEACHOS_MAX_ARGUMENTS * PEACHOS_MAX_ARGUMENT);
+    if (!argv)
+    {
+        return -ENOMEM;
+    }
+
     int argc = 0;
+    int res = PEACHOS_ALL_OK;
     while (node_ptr && argc < PEACHOS_MAX_ARGUMENTS)
     {
         struct command_argument node;
-        int res = copy_from_user(task, &node, (const void*)node_ptr, sizeof(node));
+        res = copy_from_user(task, &node, (const void*)node_ptr, sizeof(node));
         if (res < 0)
         {
-            return res;
+            break;
         }
         node.argument[sizeof(node.argument) - 1] = '\0';
         strlcpy(argv[argc++], node.argument, sizeof(argv[0]));
         node_ptr = (uint32_t)node.next;
     }
-    if (argc == 0 || argv[0][0] == '\0')
+    if (res == PEACHOS_ALL_OK && (argc == 0 || argv[0][0] == '\0'))
     {
-        return -EINVARG;
+        res = -EINVARG;
     }
 
-    struct process* child;
-    int res = start_program(task, argc, argv, &child);
+    struct process* child = NULL;
+    if (res == PEACHOS_ALL_OK)
+    {
+        res = start_program(task, argc, argv, &child);   /* copia argv para o filho */
+    }
+    kfree(argv);
     if (res < 0)
     {
         return res;

@@ -1,6 +1,6 @@
 # Desenho: gerenciador de pacotes
 
-> Status: **proposta** — revisar antes da implementação da etapa 2.
+> Status: **aceito** (2026-11-28). Implementação em andamento; veja a seção 6.
 
 ## 1. Como decidir: portas de mão única e de mão dupla
 
@@ -259,10 +259,13 @@ acrescentar uma origem não mexe na instalação.
 
 ## 6. O que cada etapa implementa
 
+A ABI veio antes dos nomes longos: o `readdir` precisa de espaço para
+devolver um nome longo, e a struct antiga tinha 13 bytes.
+
 | Etapa | Entrega | Usa as decisões |
 |---|---|---|
-| **2a** | nomes longos no FAT16 (P1) | — |
-| **2b** | ABI v1 congelada: nomes e caminhos de 256, `SYS_UNAME` (P2) | D10 |
+| **2a** | ABI v1 congelada: nomes e caminhos de 256, `SYS_UNAME` (P2) ✅ | D10 |
+| **2b** | nomes longos no FAT16 (P1) | — |
 | **2c** | `libpkg`: manifest, version, archive, sha256, db; testes no host | D1–D4, D6, D7 |
 | **2d** | `mkpkg.py`; `pkg` no host; imagem montada pelo `pkg --root` | D5, D9 |
 | **2e** | `pkg` no PeachOS: `install ARQUIVO`, `remove`, `list`, `info`, `files`, `owns`, `verify` | D8 (sem diário) |

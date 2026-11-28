@@ -58,6 +58,7 @@ void isr80h_register_commands(void)
     isr80h_register_command(SYS_REBOOT, isr80h_command_reboot);
     isr80h_register_command(SYS_SBRK, isr80h_command_sbrk);
     isr80h_register_command(SYS_RENAME, isr80h_command_rename);
+    isr80h_register_command(SYS_UNAME, isr80h_command_uname);
 
     for (int i = 0; i < SYS_COUNT; i++)
     {

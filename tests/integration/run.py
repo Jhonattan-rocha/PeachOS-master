@@ -64,6 +64,7 @@ def comandos_internos(vm: PeachVM) -> None:
     expect(vm.run("echo ola   mundo").strip() == "ola mundo", "echo")
     expect(vm.run('echo "com  aspas"').strip() == "com  aspas", "echo com aspas")
     expect(vm.run("pwd").strip() == "0:/", "pwd")
+    contains(vm.run("uname"), "PeachOS 2.0.0 i686 (ABI 1,")
     contains(vm.run("naoexiste"), "comando nao encontrado")
     contains(vm.run("lsx"), "comando nao encontrado")          # U02: nada de prefixo
 

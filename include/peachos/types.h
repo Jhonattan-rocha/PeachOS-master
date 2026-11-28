@@ -7,14 +7,20 @@
  *
  * Todas têm layout fixo (só tipos de tamanho definido) porque o kernel e os
  * programas são compilados separadamente.
+ *
+ * ABI v1 (PEACHOS_ABI_VERSION em syscall.h) — CONGELADA: estas structs e
+ * constantes não mudam mais. Precisa de algo diferente? Crie uma struct
+ * nova e uma syscall nova. Veja docs/design/gerenciador-de-pacotes.md (P2).
+ *
+ * Nomes de arquivo são texto UTF-8.
  */
 
 #include <stdint.h>
 
-#define PEACHOS_MAX_PATH        128   /**< inclui o '\0'                       */
-#define PEACHOS_MAX_NAME        13    /**< nome 8.3 + '.' + '\0'               */
+#define PEACHOS_MAX_PATH        256   /**< caminho completo, com o '\0'        */
+#define PEACHOS_MAX_NAME        256   /**< um nome (UTF-8), com o '\0'         */
 #define PEACHOS_MAX_ARGUMENTS   16
-#define PEACHOS_MAX_ARGUMENT    128   /**< tamanho de cada argumento (com '\0') */
+#define PEACHOS_MAX_ARGUMENT    256   /**< cada argumento, com o '\0'          */
 
 /* Descritores padrão de todo processo */
 #define PEACHOS_STDIN   0
@@ -65,6 +71,17 @@ struct peachos_procinfo
     uint32_t state;           /**< PEACHOS_PROC_*                    */
     uint32_t memory;          /**< bytes alocados para o processo    */
     char name[PEACHOS_MAX_PATH];
+};
+
+/** Preenchida por SYS_UNAME. */
+struct peachos_uname
+{
+    char sysname[16];        /**< "PeachOS"                                  */
+    char release[16];        /**< versão do kernel, ex.: "2.0.0"            */
+    char machine[16];        /**< arquitetura: "i686"                        */
+    uint32_t abi_version;    /**< PEACHOS_ABI_VERSION do kernel              */
+    uint32_t syscall_count;  /**< quantas syscalls o kernel conhece; um
+                                  programa pode testar se uma existe          */
 };
 
 /**

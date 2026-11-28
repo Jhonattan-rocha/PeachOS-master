@@ -400,40 +400,48 @@ syscall**. Por isso `peachos_system` "retornava 7" (bug P04).
 
 ## 11. Receita: criando uma syscall nova
 
-Exemplo: `int uname(char* buf, size_t size)` devolvendo `"PeachOS 2.0.0"`.
+O exemplo real é a `SYS_UNAME`, que devolve o nome do sistema e a versão da
+ABI. Ela foi acrescentada seguindo estes passos.
 
 1. **Número** — em `include/peachos/syscall.h`, acrescente **antes** de
-   `SYS_COUNT` (nunca reaproveite nem reordene números):
+   `SYS_COUNT`. Nunca reaproveite nem reordene números: a ABI v1 está
+   congelada e só cresce no fim.
    ```c
-   SYS_UNAME,           /**< (char* buf, size_t size) */
+   SYS_UNAME,           /**< (struct peachos_uname* out) — sistema, versão, ABI */
    ```
+   Se a syscall troca uma struct, ela vai em `include/peachos/types.h`, com
+   tipos de tamanho fixo (`uint32_t`, `char[16]`), porque kernel e programas
+   são compilados separadamente.
 2. **Tratador** — num arquivo de `src/isr80h/` (aqui, `misc.c`):
    ```c
    int isr80h_command_uname(struct task* task)
    {
-       uint32_t buf, size;
-       SYSCALL_ARG(task, 0, buf);
-       SYSCALL_ARG(task, 1, size);
+       uint32_t out_ptr;
+       SYSCALL_ARG(task, 0, out_ptr);
 
-       const char* text = "PeachOS " PEACHOS_VERSION;
-       size_t len = strlen(text) + 1;
-       if (size < len)
-           return -ENAMETOOLONG;
-       return copy_to_user(task, (void*)buf, text, len);
+       struct peachos_uname info;
+       memset(&info, 0, sizeof(info));          /* nada de lixo da pilha do kernel */
+       strlcpy(info.sysname, "PeachOS", sizeof(info.sysname));
+       ...
+       info.abi_version = PEACHOS_ABI_VERSION;
+       return copy_to_user(task, (void*)out_ptr, &info, sizeof(info));
    }
    ```
    Regras: argumentos **só** via `SYSCALL_ARG`; memória do usuário **só** via
-   `copy_from_user`/`copy_to_user`/`strncpy_from_user`; erro = `return -ECODIGO`.
+   `copy_from_user`/`copy_to_user`/`strncpy_from_user`; erro =
+   `return -ECODIGO`. O `memset` não é enfeite: sem ele, os bytes de
+   preenchimento da struct levariam para o programa o que estava antes na
+   pilha do kernel.
 3. **Registro** — declare em `src/isr80h/isr80h.h` e registre em
    `isr80h_register_commands()`. Se esquecer, o kernel entra em `panic` no
    boot com "syscall N sem tratador".
-4. **Stub** — em `programs/stdlib/src/peachos.asm`:
+4. **Stub** — em `programs/stdlib/src/peachos.asm`, e o protótipo em
+   `peachos.h`:
    ```nasm
-   SYSCALL uname, 33, 2
+   SYSCALL uname, 33, 1
    ```
-   e o protótipo em `peachos.h`.
-5. **Teste** — um caso em `tests/integration/run.py` usando a syscall por um
-   comando do shell ou um programa.
+5. **Teste** — o comando `uname` do shell usa a syscall, e o teste de
+   integração `comandos_internos` confere a saída.
 
 ---
 
@@ -476,6 +484,12 @@ Fonte da verdade: `include/peachos/syscall.h`.
 | 30 | `SYS_REBOOT` | — | não retorna |
 | 31 | `SYS_SBRK` | `increment` | fim anterior do heap do usuário (o `malloc` usa) |
 | 32 | `SYS_RENAME` | `from, to` | 0 (renomeia ou move no mesmo disco) |
+| 33 | `SYS_UNAME` | `struct peachos_uname*` | 0 (sistema, versão, arquitetura, ABI, nº de syscalls) |
+
+**ABI v1 congelada.** Esta tabela só cresce para baixo. Números, argumentos e
+structs existentes não mudam (`PEACHOS_ABI_VERSION` em `syscall.h`). Um
+programa pode consultar `syscall_count` no `uname` para saber se o kernel
+conhece uma syscall mais nova que ele quer usar.
 
 Os fds 0, 1 e 2 de todo processo são o console: ler do 0 lê o teclado
 (bloqueando), escrever no 1 ou no 2 escreve na tela e na serial.
