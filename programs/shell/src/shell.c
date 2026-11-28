@@ -243,6 +243,130 @@ static int cmd_touch(struct command* cmd)
     return for_each_arg(cmd, "touch", touch_one);
 }
 
+/* "0:/A/b.txt" → "b.txt" */
+static const char* base_name(const char* path)
+{
+    const char* slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+static bool is_directory(const char* path)
+{
+    struct peachos_stat st;
+    return stat(path, &st) == 0 && (st.flags & PEACHOS_STAT_DIRECTORY);
+}
+
+/* Se `dest` é um diretório existente, o alvo é dest/<nome de src>. */
+static void target_path(const char* src, const char* dest, char* out, size_t size)
+{
+    if (is_directory(dest))
+    {
+        snprintf(out, size, "%s/%s", dest, base_name(src));
+    }
+    else
+    {
+        strlcpy(out, dest, size);
+    }
+}
+
+static int cmd_mv(struct command* cmd)
+{
+    if (cmd->argc < 3)
+    {
+        printf("uso: mv origem... destino\n");
+        return 1;
+    }
+    const char* dest = cmd->argv[cmd->argc - 1];
+    if (cmd->argc > 3 && !is_directory(dest))
+    {
+        printf("mv: %s: nao e um diretorio\n", dest);
+        return 1;
+    }
+
+    int status = 0;
+    for (int i = 1; i < cmd->argc - 1; i++)
+    {
+        char target[PEACHOS_MAX_PATH];
+        target_path(cmd->argv[i], dest, target, sizeof(target));
+        int res = rename(cmd->argv[i], target);
+        if (res < 0)
+        {
+            status = fail("mv", cmd->argv[i], res);
+        }
+    }
+    return status;
+}
+
+static int copy_file(const char* src, const char* dest)
+{
+    int in = open(src, "r");
+    if (in < 0)
+    {
+        return in;
+    }
+    struct peachos_stat st;
+    fstat(in, &st);
+    if (st.flags & PEACHOS_STAT_DIRECTORY)
+    {
+        close(in);
+        return -EISDIR;
+    }
+
+    int out = open(dest, "w");
+    if (out < 0)
+    {
+        close(in);
+        return out;
+    }
+
+    char buf[2048];
+    int n, res = 0;
+    while ((n = read(in, buf, sizeof(buf))) > 0)
+    {
+        int written = write(out, buf, (size_t)n);
+        if (written != n)
+        {
+            res = written < 0 ? written : -ENOSPC;
+            break;
+        }
+    }
+    if (n < 0)
+    {
+        res = n;
+    }
+    close(in);
+    close(out);
+    return res;
+}
+
+static int cmd_cp(struct command* cmd)
+{
+    if (cmd->argc < 3)
+    {
+        printf("uso: cp arquivo... destino\n");
+        return 1;
+    }
+    const char* dest = cmd->argv[cmd->argc - 1];
+    if (cmd->argc > 3 && !is_directory(dest))
+    {
+        printf("cp: %s: nao e um diretorio\n", dest);
+        return 1;
+    }
+
+    int status = 0;
+    for (int i = 1; i < cmd->argc - 1; i++)
+    {
+        char target[PEACHOS_MAX_PATH];
+        target_path(cmd->argv[i], dest, target, sizeof(target));
+        int res = copy_file(cmd->argv[i], target);
+        if (res < 0)
+        {
+            status = fail("cp", cmd->argv[i], res);
+        }
+    }
+    return status;
+}
+
 static int cmd_clear(struct command* cmd)
 {
     clear();
@@ -346,6 +470,8 @@ static const struct builtin builtins[] = {
     { "touch",    cmd_touch,    "arquivo...",    "cria arquivos vazios" },
     { "mkdir",    cmd_mkdir,    "dir...",        "cria diretorios" },
     { "rm",       cmd_rm,       "caminho...",    "apaga arquivos ou diretorios vazios" },
+    { "mv",       cmd_mv,       "origem destino", "renomeia ou move (tambem diretorios)" },
+    { "cp",       cmd_cp,       "arquivo destino", "copia arquivos" },
     { "ps",       cmd_ps,       "",              "lista os processos" },
     { "kill",     cmd_kill,     "pid",           "encerra um processo" },
     { "mem",      cmd_mem,      "",              "uso de memoria do kernel" },

@@ -289,6 +289,23 @@ int isr80h_command_unlink(struct task* task)
     return res < 0 ? res : vfs_unlink(path);
 }
 
+/* SYS_RENAME(from, to): renomeia ou move, no mesmo disco. */
+int isr80h_command_rename(struct task* task)
+{
+    uint32_t from_ptr, to_ptr;
+    SYSCALL_ARG(task, 0, from_ptr);
+    SYSCALL_ARG(task, 1, to_ptr);
+
+    char from[PEACHOS_MAX_PATH];
+    char to[PEACHOS_MAX_PATH];
+    int res = isr80h_user_path(task, from_ptr, from);
+    if (res == PEACHOS_ALL_OK)
+    {
+        res = isr80h_user_path(task, to_ptr, to);
+    }
+    return res < 0 ? res : vfs_rename(from, to);
+}
+
 int isr80h_command_chdir(struct task* task)
 {
     uint32_t path_ptr;

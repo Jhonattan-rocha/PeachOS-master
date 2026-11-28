@@ -81,6 +81,7 @@ int isr80h_command_stat(struct task* task);
 int isr80h_command_readdir(struct task* task);
 int isr80h_command_mkdir(struct task* task);
 int isr80h_command_unlink(struct task* task);
+int isr80h_command_rename(struct task* task);
 int isr80h_command_chdir(struct task* task);
 int isr80h_command_getcwd(struct task* task);
 

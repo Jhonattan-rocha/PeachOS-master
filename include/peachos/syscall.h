@@ -53,6 +53,7 @@ enum peachos_syscall
     SYS_POWEROFF,        /**< () — desliga a máquina                               */
     SYS_REBOOT,          /**< () — reinicia a máquina                              */
     SYS_SBRK,            /**< (int increment) → break anterior; cresce/encolhe o heap */
+    SYS_RENAME,          /**< (const char* from, const char* to) — renomeia ou move */
     SYS_COUNT
 };
 

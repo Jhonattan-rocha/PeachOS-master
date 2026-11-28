@@ -278,6 +278,58 @@ TEST(directory_grows)
     CHECK(fsck_ok());
 }
 
+/* rename: mesmo diretório, só caixa, outro diretório, diretório com
+ * conteúdo (o fsck confere o ".."), para a raiz, erros e arquivo aberto. */
+TEST(rename_files_and_dirs)
+{
+    char buf[32] = { 0 };
+    CHECK_EQ(vfs_mkdir("0:/MV"), 0);
+    CHECK_EQ(vfs_mkdir("0:/MV/DEST"), 0);
+    CHECK_EQ(vfs_mkdir("0:/MV/PASTA"), 0);
+    CHECK_EQ(write_all("0:/MV/PASTA/dentro.txt", "w", "conteudo", 8), 8);
+    CHECK_EQ(write_all("0:/MV/a.txt", "w", "abc", 3), 3);
+
+    CHECK_EQ(vfs_rename("0:/MV/a.txt", "0:/MV/b.txt"), 0);
+    CHECK_EQ(vfs_open("0:/MV/a.txt", "r"), -ENOENT);
+    CHECK_EQ(read_all("0:/MV/b.txt", buf, sizeof(buf)), 3);
+    CHECK_EQ(vfs_rename("0:/MV/b.txt", "0:/MV/B.TXT"), 0);          /* só a caixa */
+    CHECK_EQ(vfs_rename("0:/MV/B.TXT", "0:/MV/DEST/c.txt"), 0);     /* outro diretório */
+    CHECK_EQ(vfs_open("0:/MV/B.TXT", "r"), -ENOENT);
+    CHECK_EQ(read_all("0:/MV/DEST/c.txt", buf, sizeof(buf)), 3);
+
+    CHECK_EQ(vfs_rename("0:/MV/PASTA", "0:/MV/DEST/PASTA2"), 0);    /* diretório com conteúdo */
+    CHECK_EQ(read_all("0:/MV/DEST/PASTA2/dentro.txt", buf, sizeof(buf)), 8);
+    CHECK(fsck_ok());                                                /* ".." aponta para DEST */
+    CHECK_EQ(vfs_rename("0:/MV/DEST/PASTA2", "0:/PASTA3"), 0);      /* para a raiz: ".." = 0 */
+    CHECK(fsck_ok());
+
+    CHECK_EQ(vfs_rename("0:/PASTA3", "0:/PASTA3/X"), -EINVARG);     /* dentro de si mesmo */
+    CHECK_EQ(vfs_rename("0:/nada", "0:/x"), -ENOENT);
+    CHECK_EQ(vfs_rename("0:/MV/DEST/c.txt", "0:/MV/DEST"), -EEXIST);
+    CHECK_EQ(vfs_rename("0:/", "0:/x"), -EPERM);
+    CHECK_EQ(vfs_rename("0:/MV/DEST/c.txt", "1:/x"), -ENODEV);
+    CHECK_EQ(vfs_rename("0:/MV/DEST/c.txt", "0:/MV/nome_comprido.txt"), -EBADPATH);
+
+    /* Arquivo aberto: rm recusa; rename mantém a escrita no lugar certo. */
+    int fd = vfs_open("0:/MV/DEST/c.txt", "a");
+    CHECK(fd > 0);
+    CHECK_EQ(vfs_unlink("0:/MV/DEST/c.txt"), -EBUSY);
+    CHECK_EQ(vfs_rename("0:/MV/DEST/c.txt", "0:/MV/d.txt"), 0);
+    CHECK_EQ(vfs_write(fd, "def", 3), 3);
+    vfs_close(fd);
+    memset(buf, 0, sizeof(buf));
+    CHECK_EQ(read_all("0:/MV/d.txt", buf, sizeof(buf)), 6);
+    CHECK_STR(buf, "abcdef");
+    CHECK_EQ(vfs_unlink("0:/MV/d.txt"), 0);                         /* fechado: pode */
+
+    disk_mock_save(image_path);
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd),
+             "MTOOLS_SKIP_CHECK=1 mtype -i %s ::/PASTA3/dentro.txt | grep -qx conteudo", image_path);
+    CHECK(system(cmd) == 0);
+    CHECK(fsck_ok());
+}
+
 TEST(root_full)
 {
     /* A raiz desta imagem tem 64 entradas fixas. */
@@ -349,6 +401,7 @@ int main(void)
     RUN(mkdir_everywhere);
     RUN(write_append_truncate);
     RUN(directory_grows);
+    RUN(rename_files_and_dirs);
     RUN(root_full);
     RUN(unlink_files_and_dirs);
     RUN(cross_check_with_mtools);

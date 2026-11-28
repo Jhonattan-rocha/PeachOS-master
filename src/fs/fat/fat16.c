@@ -108,6 +108,10 @@ struct fat_private
     uint32_t cluster_bytes;
     uint32_t cluster_count;        /* clusters válidos: 2 .. cluster_count+1 */
     uint32_t free_hint;            /* onde começar a procurar cluster livre */
+
+    /* Arquivos abertos neste volume: unlink de arquivo aberto é recusado e
+     * rename atualiza a posição da entrada deles. */
+    struct fat_file* open_files;
 };
 
 /* Um arquivo ou diretório aberto. */
@@ -133,6 +137,8 @@ struct fat_file
     uint32_t cursor_cluster;       /* 0 = cache vazio             */
 
     uint32_t dir_index;            /* próxima entrada do readdir  */
+
+    struct fat_file* next_open;    /* lista fat_private->open_files */
 };
 
 /* Um item resolvido a partir de um caminho. */
@@ -756,6 +762,48 @@ static int fat_new_entry(struct fat_private* fat, uint32_t dir, const char* name
     return PEACHOS_ALL_OK;
 }
 
+/*
+ * Apaga a entrada `index` (marca 0xE5). Se ela tinha nome longo (criada no
+ * Linux/Windows), as entradas LFN ficam logo antes e também são apagadas;
+ * senão o fsck reclamaria de nomes longos órfãos.
+ */
+static int fat_delete_entry(struct fat_private* fat, uint32_t dir, uint32_t index)
+{
+    struct fat_dirent e;
+    int res = fat_dir_read(fat, dir, index, &e);
+    if (res < 0)
+    {
+        return res;
+    }
+    e.name[0] = DIRENT_DELETED;
+    res = fat_dir_write(fat, dir, index, &e);
+
+    for (uint32_t i = index; res == PEACHOS_ALL_OK && i > 0; i--)
+    {
+        struct fat_dirent lfn;
+        if (fat_dir_read(fat, dir, i - 1, &lfn) < 0 || lfn.attr != FAT_ATTR_LFN ||
+            lfn.name[0] == DIRENT_DELETED)
+        {
+            break;
+        }
+        lfn.name[0] = DIRENT_DELETED;
+        res = fat_dir_write(fat, dir, i - 1, &lfn);
+    }
+    return res;
+}
+
+static struct fat_file* fat_find_open(struct fat_private* fat, uint32_t dir, uint32_t index)
+{
+    for (struct fat_file* f = fat->open_files; f; f = f->next_open)
+    {
+        if (f->has_entry && f->entry_dir == dir && f->entry_index == index)
+        {
+            return f;
+        }
+    }
+    return NULL;
+}
+
 /* ===========================================================================
  * Operações da VFS
  * ======================================================================== */
@@ -770,6 +818,7 @@ static int fat16_readdir(struct disk* disk, void* private, struct peachos_dirent
 static int fat16_close(void* private);
 static int fat16_mkdir(struct disk* disk, struct path_part* path);
 static int fat16_unlink(struct disk* disk, struct path_part* path);
+static int fat16_rename(struct disk* disk, struct path_part* from, struct path_part* to);
 
 static struct filesystem fat16_fs = {
     .resolve = fat16_resolve,
@@ -782,6 +831,7 @@ static struct filesystem fat16_fs = {
     .close = fat16_close,
     .mkdir = fat16_mkdir,
     .unlink = fat16_unlink,
+    .rename = fat16_rename,
     .name = "FAT16",
 };
 
@@ -944,6 +994,8 @@ static void* fat16_open(struct disk* disk, struct path_part* path, FILE_MODE mod
         file->pos = file->size;
     }
 
+    file->next_open = fat->open_files;
+    fat->open_files = file;
     return file;
 }
 
@@ -1215,7 +1267,17 @@ static int fat16_readdir(struct disk* disk, void* private, struct peachos_dirent
 
 static int fat16_close(void* private)
 {
-    kfree(private);
+    struct fat_file* file = private;
+    struct fat_file** link = &file->fat->open_files;
+    while (*link && *link != file)
+    {
+        link = &(*link)->next_open;
+    }
+    if (*link)
+    {
+        *link = file->next_open;
+    }
+    kfree(file);
     return PEACHOS_ALL_OK;
 }
 
@@ -1324,6 +1386,11 @@ static int fat16_unlink(struct disk* disk, struct path_part* path)
         return -ERDONLY;
     }
 
+    if (fat_find_open(fat, node.parent, node.index))
+    {
+        return -EBUSY;   /* liberar os clusters agora estragaria quem está lendo */
+    }
+
     uint32_t cluster = fat_entry_cluster(&node.entry);
     if (node.entry.attr & FAT_ATTR_DIRECTORY)
     {
@@ -1348,29 +1415,88 @@ static int fat16_unlink(struct disk* disk, struct path_part* path)
         }
     }
 
-    node.entry.name[0] = DIRENT_DELETED;
-    res = fat_dir_write(fat, node.parent, node.index, &node.entry);
+    return fat_delete_entry(fat, node.parent, node.index);
+}
+
+/*
+ * Renomeia/move: grava a entrada no destino (mesmo cluster, tamanho e datas)
+ * e só DEPOIS apaga a original. Se faltar energia entre os dois passos, o
+ * arquivo aparece em dois lugares (o fsck conserta), em vez de sumir.
+ * Um diretório que muda de pai tem o seu ".." atualizado.
+ */
+static int fat16_rename(struct disk* disk, struct path_part* from, struct path_part* to)
+{
+    struct fat_private* fat = disk->fs_private;
+    struct fat_node src;
+
+    int res = fat_resolve(fat, from, &src);
     if (res < 0)
     {
         return res;
     }
 
-    /* Se o arquivo tinha nome longo (criado no Linux/Windows), as entradas
-     * LFN ficam logo antes da entrada 8.3 e também precisam ser apagadas. */
-    for (uint32_t i = node.index; i > 0; i--)
+    uint32_t parent;
+    const char* name;
+    res = fat_resolve_parent(fat, to, &parent, &name);
+    if (res < 0)
     {
-        struct fat_dirent lfn;
-        res = fat_dir_read(fat, node.parent, i - 1, &lfn);
-        if (res < 0 || lfn.attr != FAT_ATTR_LFN || lfn.name[0] == DIRENT_DELETED)
+        return res;
+    }
+
+    struct fat_dirent moved = src.entry;
+    res = fat_name_from_string(name, moved.name, &moved.nt_flags);
+    if (res < 0)
+    {
+        return res;
+    }
+
+    struct fat_node existing;
+    res = fat_find_in_dir(fat, parent, moved.name, &existing);
+    if (res == PEACHOS_ALL_OK)
+    {
+        if (existing.parent != src.parent || existing.index != src.index)
         {
-            break;
+            return -EEXIST;
         }
-        lfn.name[0] = DIRENT_DELETED;
-        res = fat_dir_write(fat, node.parent, i - 1, &lfn);
-        if (res < 0)
+        /* Mesmo nome 8.3 (só mudou a caixa): atualiza no lugar. */
+        return fat_dir_write(fat, src.parent, src.index, &moved);
+    }
+    if (res != -ENOENT)
+    {
+        return res;
+    }
+
+    uint32_t new_index;
+    res = fat_dir_add(fat, parent, &moved, &new_index);
+    if (res == PEACHOS_ALL_OK)
+    {
+        res = fat_delete_entry(fat, src.parent, src.index);
+    }
+    if (res < 0)
+    {
+        return res;
+    }
+
+    if ((moved.attr & FAT_ATTR_DIRECTORY) && parent != src.parent)
+    {
+        struct fat_dirent dotdot;
+        uint32_t cluster = fat_entry_cluster(&moved);
+        res = fat_dir_read(fat, cluster, 1, &dotdot);
+        if (res == PEACHOS_ALL_OK && memcmp(dotdot.name, "..         ", 11) == 0)
         {
-            return res;
+            dotdot.cluster_low = (uint16_t)parent;   /* 0 quando o pai é a raiz */
+            res = fat_dir_write(fat, cluster, 1, &dotdot);
         }
     }
-    return PEACHOS_ALL_OK;
+
+    /* Quem estava com o arquivo aberto passa a atualizar a entrada nova. */
+    for (struct fat_file* f = fat->open_files; f; f = f->next_open)
+    {
+        if (f->has_entry && f->entry_dir == src.parent && f->entry_index == src.index)
+        {
+            f->entry_dir = parent;
+            f->entry_index = new_index;
+        }
+    }
+    return res;
 }

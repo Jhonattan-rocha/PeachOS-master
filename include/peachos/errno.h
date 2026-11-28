@@ -36,7 +36,8 @@
 #define EBUSY        24   /**< recurso ocupado                               */
 #define ESRCH        25   /**< processo não encontrado                       */
 #define EPERM        26   /**< operação não permitida                        */
+#define EXDEV        27   /**< operação entre discos diferentes              */
 
-#define PEACHOS_ERRNO_MAX 26
+#define PEACHOS_ERRNO_MAX 27
 
 #endif

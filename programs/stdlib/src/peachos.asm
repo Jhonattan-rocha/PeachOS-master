@@ -62,3 +62,4 @@ SYSCALL getpid,                        28, 0
 SYSCALL poweroff,                      29, 0
 SYSCALL reboot,                        30, 0
 SYSCALL peachos_sbrk_raw,              31, 1
+SYSCALL rename,                        32, 2

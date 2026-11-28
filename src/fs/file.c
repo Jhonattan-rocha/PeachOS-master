@@ -265,6 +265,58 @@ int vfs_unlink(const char* path)
     return res;
 }
 
+/* `inner` é `outer` ou está dentro dele? (sem diferenciar caixa, como o FAT) */
+static int path_is_inside(const char* inner, const char* outer)
+{
+    size_t len = strlen(outer);
+    return istrncmp(inner, outer, len) == 0 && (inner[len] == '\0' || inner[len] == '/');
+}
+
+int vfs_rename(const char* from, const char* to)
+{
+    struct path_root* from_root;
+    struct path_root* to_root;
+    struct disk* from_disk;
+    struct disk* to_disk;
+
+    int res = vfs_resolve(from, &from_root, &from_disk);
+    if (res < 0)
+    {
+        return res;
+    }
+    res = vfs_resolve(to, &to_root, &to_disk);
+    if (res < 0)
+    {
+        pathparser_free(from_root);
+        return res;
+    }
+
+    if (from_disk != to_disk)
+    {
+        res = -EXDEV;
+    }
+    else if (!from_root->first || !to_root->first)
+    {
+        res = -EPERM;   /* a raiz não se move nem é sobrescrita */
+    }
+    else if (path_is_inside(to, from) && istrcmp(to, from) != 0)
+    {
+        res = -EINVARG; /* mover "0:/A" para "0:/A/B/A" desconectaria a árvore */
+    }
+    else if (!from_disk->filesystem->rename)
+    {
+        res = -ERDONLY;
+    }
+    else
+    {
+        res = from_disk->filesystem->rename(from_disk, from_root->first, to_root->first);
+    }
+
+    pathparser_free(from_root);
+    pathparser_free(to_root);
+    return res;
+}
+
 int vfs_open_count(void)
 {
     int count = 0;

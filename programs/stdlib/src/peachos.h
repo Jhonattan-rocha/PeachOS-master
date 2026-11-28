@@ -66,6 +66,8 @@ int stat(const char* path, struct peachos_stat* out);
 int readdir(int fd, struct peachos_dirent* out);
 int mkdir(const char* path);
 int unlink(const char* path);
+/** Renomeia ou move (mesmo disco). O destino não pode existir. */
+int rename(const char* from, const char* to);
 int chdir(const char* path);
 int getcwd(char* buf, size_t size);
 

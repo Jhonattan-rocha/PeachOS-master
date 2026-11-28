@@ -119,6 +119,29 @@ def arquivos(vm: PeachVM) -> None:
 
 
 @test
+def mv_e_cp(vm: PeachVM) -> None:
+    vm.run("mkdir ORIG")
+    vm.run("echo dado > ORIG/a.txt")
+    expect(vm.run("cp ORIG/a.txt ORIG/b.txt").strip() == "", "cp")
+    expect(vm.run("cat ORIG/b.txt") == "dado\n", "conteúdo copiado")
+    vm.run("mkdir DEST")
+    expect(vm.run("mv ORIG/a.txt DEST").strip() == "", "mv para diretório")
+    contains(vm.run("ls DEST"), "a.txt")
+    expect("a.txt" not in vm.run("ls ORIG"), "a.txt deveria ter saído de ORIG")
+    expect(vm.run("mv ORIG DEST/SUB").strip() == "", "mv de diretório")
+    expect(vm.run("cat DEST/SUB/b.txt") == "dado\n", "conteúdo do diretório movido")
+    contains(vm.run("mv DEST DEST/SUB/X"), "argumento invalido")
+    contains(vm.run("cp DEST x"), "e um diretorio")
+    vm.run("cp DOCS/hello.txt DEST")
+    contains(vm.run("cat DEST/hello.txt"), "Ola do PeachOS!")
+    vm.run("mv DEST/hello.txt DEST/ola.txt")
+    contains(vm.run("ls DEST"), "ola.txt")
+    expect(vm.poweroff() == 0, "poweroff")
+    fsck = subprocess.run(["fsck.fat", "-n", str(vm.image)], capture_output=True, text=True)
+    expect(fsck.returncode == 0, "fsck.fat depois de mv/cp", fsck.stdout + fsck.stderr)
+
+
+@test
 def diretorio_atual(vm: PeachVM) -> None:
     vm.run("mkdir X")
     vm.run("mkdir X/Y")

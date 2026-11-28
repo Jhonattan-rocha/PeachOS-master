@@ -429,7 +429,7 @@ Exemplo: `int uname(char* buf, size_t size)` devolvendo `"PeachOS 2.0.0"`.
    boot com "syscall N sem tratador".
 4. **Stub** — em `programs/stdlib/src/peachos.asm`:
    ```nasm
-   SYSCALL uname, 32, 2
+   SYSCALL uname, 33, 2
    ```
    e o protótipo em `peachos.h`.
 5. **Teste** — um caso em `tests/integration/run.py` usando a syscall por um
@@ -475,6 +475,7 @@ Fonte da verdade: `include/peachos/syscall.h`.
 | 29 | `SYS_POWEROFF` | — | não retorna |
 | 30 | `SYS_REBOOT` | — | não retorna |
 | 31 | `SYS_SBRK` | `increment` | fim anterior do heap do usuário (o `malloc` usa) |
+| 32 | `SYS_RENAME` | `from, to` | 0 (renomeia ou move no mesmo disco) |
 
 Os fds 0, 1 e 2 de todo processo são o console: ler do 0 lê o teclado
 (bloqueando), escrever no 1 ou no 2 escreve na tela e na serial.

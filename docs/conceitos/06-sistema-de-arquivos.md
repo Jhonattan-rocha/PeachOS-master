@@ -162,6 +162,35 @@ Recusa diretório não vazio (`-ENOTEMPTY`), libera a cadeia, marca a entrada
 com `0xE5` e apaga também as entradas LFN logo antes dela (arquivos criados
 no Linux com nomes longos).
 
+### `rename` (`mv`)
+
+1. resolve a origem e o diretório de destino; o destino não pode existir
+   (`-EEXIST`), exceto quando é a **mesma** entrada com outra caixa
+   (`nota.txt` → `NOTA.TXT`), que é atualizada no lugar;
+2. grava uma entrada nova no destino com o mesmo cluster, tamanho e datas;
+3. **só depois** apaga a entrada antiga (e as LFN dela). Se a energia cair
+   entre os dois passos, o arquivo aparece em dois lugares (o `fsck`
+   conserta), em vez de sumir;
+4. se for um diretório que mudou de pai, reescreve o `..` dele (o cluster do
+   novo pai, ou 0 se for a raiz). O `fsck.fat` acusa `..` errado, e os
+   testes conferem isso.
+
+A VFS recusa mover entre discos (`-EXDEV`), mover a raiz (`-EPERM`) e mover
+um diretório para dentro de si mesmo (`mv A A/B/A`, `-EINVARG`), comparando
+os caminhos normalizados.
+
+### Arquivos abertos
+
+O volume guarda a lista de `struct fat_file` abertas. Com ela:
+
+- `unlink` de um arquivo ou diretório aberto devolve `-EBUSY`. Liberar os
+  clusters enquanto outro processo lê faria ele ler dados de outro arquivo;
+- `rename` atualiza a posição da entrada nos arquivos abertos, então quem
+  continuar escrevendo grava o tamanho na entrada nova.
+
+Ainda não há coordenação entre dois `open` do **mesmo** arquivo para escrita:
+cada um tem a sua cópia do tamanho e do primeiro cluster.
+
 ## 6.5 Nomes 8.3 e minúsculas
 
 O driver só **cria** nomes que cabem em 8.3 (até 8 caracteres, ponto, até 3).

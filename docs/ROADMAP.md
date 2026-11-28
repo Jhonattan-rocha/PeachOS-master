@@ -18,8 +18,9 @@ limite de 256 alocações por processo: um índice de pacotes estouraria isso.
   `realloc`/`calloc` na libpeach com lista livre e junção de blocos vizinhos.
 - ✅ **Arquivos com buffer**: `FILE*`, `fopen`, `fgets`, `fread`, `fwrite`,
   `fprintf`; mais funções de string (`strdup`, `strstr`, `strtol`...).
-- ⬜ **`mv` e `cp`**: syscall `rename` no FAT16 (inclusive mover diretórios,
-  atualizando o `..`) e cópia de arquivos no shell.
+- ✅ **`mv` e `cp`**: syscall `rename` no FAT16 (inclusive mover diretórios,
+  atualizando o `..`) e cópia de arquivos no shell; `rm` de arquivo aberto
+  é recusado.
 - ⬜ **Shell confortável**: histórico com ↑/↓, edição com ←/→, Home, End e
   Delete; sequências ANSI no terminal (também dão cores).
 

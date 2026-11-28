@@ -29,6 +29,7 @@ static const char* const messages[PEACHOS_ERRNO_MAX + 1] = {
     [EBUSY]        = "recurso ocupado",
     [ESRCH]        = "processo nao encontrado",
     [EPERM]        = "operacao nao permitida",
+    [EXDEV]        = "origem e destino em discos diferentes",
 };
 
 const char* peachos_strerror(int error)

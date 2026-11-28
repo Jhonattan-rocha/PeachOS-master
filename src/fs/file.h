@@ -46,6 +46,7 @@ typedef int   (*FS_READDIR_FUNCTION)(struct disk* disk, void* private, struct pe
 typedef int   (*FS_CLOSE_FUNCTION)(void* private);
 typedef int   (*FS_MKDIR_FUNCTION)(struct disk* disk, struct path_part* path);
 typedef int   (*FS_UNLINK_FUNCTION)(struct disk* disk, struct path_part* path);
+typedef int   (*FS_RENAME_FUNCTION)(struct disk* disk, struct path_part* from, struct path_part* to);
 
 /** Operações que um driver de sistema de arquivos implementa. */
 struct filesystem
@@ -61,6 +62,7 @@ struct filesystem
     FS_CLOSE_FUNCTION close;
     FS_MKDIR_FUNCTION mkdir;
     FS_UNLINK_FUNCTION unlink;
+    FS_RENAME_FUNCTION rename;   /**< renomeia ou move (mesmo disco)      */
     char name[20];
 };
 
@@ -90,6 +92,12 @@ int vfs_readdir(int fd, struct peachos_dirent* out);
 int vfs_close(int fd);
 int vfs_mkdir(const char* path);
 int vfs_unlink(const char* path);
+
+/**
+ * Renomeia ou move @p from para @p to (que não pode existir). Os dois no
+ * mesmo disco (-EXDEV) e um diretório não pode ir para dentro de si mesmo.
+ */
+int vfs_rename(const char* from, const char* to);
 
 /** Quantidade de descritores abertos no kernel (para detectar vazamentos). */
 int vfs_open_count(void);
