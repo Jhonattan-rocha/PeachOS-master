@@ -1,31 +1,24 @@
-#include "process.h"
-#include "config.h"
-#include "status.h"
+#include "task/process.h"
 #include "task/task.h"
-#include "memory/memory.h"
-#include "string/string.h"
+#include "loader/formats/elfloader.h"
 #include "fs/file.h"
 #include "memory/heap/kheap.h"
 #include "memory/paging/paging.h"
-#include "loader/formats/elfloader.h"
+#include "console/console.h"
 #include "kernel.h"
+#include "status.h"
+#include "lib/string.h"
 
-// The current process that is running
-struct process* current_process = 0;
+static struct process* processes[PEACHOS_MAX_PROCESSES];
+static struct process* foreground = NULL;
 
-static struct process* processes[PEACHOS_MAX_PROCESSES] = {};
+/* Exit code de quem foi encerrado por Ctrl+C (convenção do Unix: 128+SIGINT). */
+#define EXIT_INTERRUPTED 130
 
-int process_free_process(struct process* process);
-
-
-static void process_init(struct process* process)
+struct process* process_current(void)
 {
-    memset(process, 0, sizeof(struct process));
-}
-
-struct process* process_current()
-{
-    return current_process;
+    struct task* task = task_current();
+    return task ? task->process : NULL;
 }
 
 struct process* process_get(int process_id)
@@ -34,212 +27,204 @@ struct process* process_get(int process_id)
     {
         return NULL;
     }
-
     return processes[process_id];
 }
 
-int process_switch(struct process* process)
+static bool process_alive(struct process* process)
 {
-    current_process = process;
-    return 0;
+    for (int i = 0; i < PEACHOS_MAX_PROCESSES; i++)
+    {
+        if (processes[i] && processes[i] == process)
+        {
+            return true;
+        }
+    }
+    return false;
 }
+
+int process_count(void)
+{
+    int count = 0;
+    for (int i = 0; i < PEACHOS_MAX_PROCESSES; i++)
+    {
+        count += processes[i] != NULL;
+    }
+    return count;
+}
+
+/* ---------------------------------------------------------------------------
+ * Memória do processo
+ * ------------------------------------------------------------------------- */
 
 static int process_find_free_allocation_index(struct process* process)
 {
-    int res = -ENOMEM;
     for (int i = 0; i < PEACHOS_MAX_PROGRAM_ALLOCATIONS; i++)
     {
-        if (process->allocations[i].ptr == 0)
+        if (!process->allocations[i].ptr)
         {
-            res = i;
-            break;
+            return i;
         }
     }
-
-    return res;
+    return -ENOMEM;
 }
 
+/*
+ * malloc do usuário: memória do heap do kernel, mapeada em identidade no
+ * diretório do processo com permissão de usuário (o endereço que o
+ * programa recebe é o mesmo endereço físico).
+ */
 void* process_malloc(struct process* process, size_t size)
 {
+    int index = process_find_free_allocation_index(process);
+    if (index < 0 || size == 0)
+    {
+        return NULL;
+    }
+
     void* ptr = kzalloc(size);
     if (!ptr)
     {
-        goto out_err;
+        return NULL;
     }
 
-    int index = process_find_free_allocation_index(process);
-    if (index < 0)
-    {
-        goto out_err;
-    }
-
-    int res = paging_map_to(process->task->page_directory, ptr, ptr, paging_align_address(ptr+size), PAGING_IS_WRITEABLE | PAGING_IS_PRESENT | PAGING_ACCESS_FROM_ALL);
+    int res = paging_map_to(process->task->page_directory, ptr, ptr,
+                            paging_align_address((uint8_t*)ptr + size),
+                            PAGING_IS_WRITEABLE | PAGING_IS_PRESENT | PAGING_ACCESS_FROM_ALL);
     if (res < 0)
     {
-        goto out_err;
+        kfree(ptr);
+        return NULL;
     }
 
     process->allocations[index].ptr = ptr;
     process->allocations[index].size = size;
     return ptr;
-
-out_err:
-    if(ptr)
-    {
-        kfree(ptr);
-    }
-    return 0;
 }
 
-static bool process_is_process_pointer(struct process* process, void* ptr)
+void process_free(struct process* process, void* ptr)
 {
     for (int i = 0; i < PEACHOS_MAX_PROGRAM_ALLOCATIONS; i++)
     {
-        if (process->allocations[i].ptr == ptr)
-            return true;
-    }
-
-    return false;
-}
-
-static void process_allocation_unjoin(struct process* process, void* ptr)
-{
-    for (int i = 0; i < PEACHOS_MAX_PROGRAM_ALLOCATIONS; i++)
-    {
-        if (process->allocations[i].ptr == ptr)
+        struct process_allocation* a = &process->allocations[i];
+        if (!ptr || a->ptr != ptr)
         {
-            process->allocations[i].ptr = 0x00;
-            process->allocations[i].size = 0;
+            continue;
+        }
+
+        /* Volta ao mapeamento do kernel: identidade, só supervisor. Assim
+         * o programa não enxerga a memória depois de liberá-la. */
+        paging_map_to(process->task->page_directory, a->ptr, a->ptr,
+                      paging_align_address((uint8_t*)a->ptr + a->size),
+                      PAGING_IS_WRITEABLE | PAGING_IS_PRESENT);
+        kfree(a->ptr);
+        a->ptr = NULL;
+        a->size = 0;
+        return;
+    }
+    /* Ponteiro que não é deste processo: ignora (não é erro fatal). */
+}
+
+uint32_t process_memory_usage(struct process* process)
+{
+    uint32_t total = (uint32_t)kheap_allocation_size(process) + PEACHOS_USER_PROGRAM_STACK_SIZE;
+    if (process->elf)
+    {
+        for (int i = 0; i < process->elf->segment_count; i++)
+        {
+            total += process->elf->segments[i].size;
         }
     }
-}
-
-static struct process_allocation* process_get_allocation_by_addr(struct process* process, void* addr)
-{
-    for (int i = 0; i < PEACHOS_MAX_PROGRAM_ALLOCATIONS; i++)
-    {
-        if (process->allocations[i].ptr == addr)
-            return &process->allocations[i];
-    }
-
-    return 0;
-}
-
-
-int process_terminate_allocations(struct process* process)
-{
     for (int i = 0; i < PEACHOS_MAX_PROGRAM_ALLOCATIONS; i++)
     {
         if (process->allocations[i].ptr)
         {
-            process_free(process, process->allocations[i].ptr);
+            total += (uint32_t)kheap_allocation_size(process->allocations[i].ptr);
         }
     }
-
-    return 0;
+    return total;
 }
 
-int process_free_binary_data(struct process* process)
+/* ---------------------------------------------------------------------------
+ * Arquivos
+ * ------------------------------------------------------------------------- */
+
+int process_fd_install(struct process* process, int vfs_fd)
 {
-    if (process->ptr)
+    for (int fd = 0; fd < PEACHOS_MAX_PROCESS_FILES; fd++)
     {
-        kfree(process->ptr);
-    }
-    return 0;
-}
-
-int process_free_elf_data(struct process* process)
-{
-    if (process->elf_file)
-    {
-        elf_close(process->elf_file);
-    }
-
-    return 0;
-}
-int process_free_program_data(struct process* process)
-{
-    int res = 0;
-    switch(process->filetype)
-    {
-        case PROCESS_FILETYPE_BINARY:
-            res = process_free_binary_data(process);
-        break;
-
-        case PROCESS_FILETYPE_ELF:
-            res = process_free_elf_data(process);
-        break;
-
-        default:
-            res = -EINVARG;
-    }
-    return res;
-}
-
-void process_switch_to_any()
-{
-    for (int i = 0; i < PEACHOS_MAX_PROCESSES; i++)
-    {
-        if (processes[i])
+        if (process->files[fd] == PROCESS_FD_FREE)
         {
-            process_switch(processes[i]);
-            return;
+            process->files[fd] = vfs_fd;
+            return fd;
         }
     }
-
-
-    panic("No processes to switch too\n");
+    return -EMFILE;
 }
 
-static void process_unlink(struct process* process)
+int process_fd_get(struct process* process, int fd)
 {
-    processes[process->id] = 0x00;
-
-    if (current_process == process)
+    if (fd < 0 || fd >= PEACHOS_MAX_PROCESS_FILES || process->files[fd] == PROCESS_FD_FREE)
     {
-        process_switch_to_any();
+        return -EBADF;
     }
+    return process->files[fd];
 }
 
-int process_free_process(struct process* process)
+int process_fd_close(struct process* process, int fd)
 {
-    int res = 0;
-    process_terminate_allocations(process);
-    process_free_program_data(process);
-
-    // Free the process stack memory.
-    if (process->stack)
-    {    
-        kfree(process->stack);
-        process->stack = NULL;
-    }
-    // Free the task
-    if (process->task)
+    int target = process_fd_get(process, fd);
+    if (target < 0)
     {
-        task_free(process->task);
-        process->task = NULL;
+        return target;
     }
-
-    kfree(process);
-
-out:
-    return res;
+    process->files[fd] = PROCESS_FD_FREE;
+    return target == PROCESS_FD_CONSOLE ? PEACHOS_ALL_OK : vfs_close(target);
 }
 
-int process_terminate(struct process* process)
-{
-    // Unlink the process from the process array.
-    process_unlink(process);
+/* ---------------------------------------------------------------------------
+ * Argumentos
+ * ------------------------------------------------------------------------- */
 
-    int res = process_free_process(process);
-    if (res < 0)
+/*
+ * Monta argv numa única alocação do processo:
+ *
+ *   [ argv[0] | argv[1] | ... | NULL | "texto0\0" | "texto1\0" | ... ]
+ *
+ * Como a memória do malloc do processo é mapeada em identidade, os
+ * ponteiros gravados aqui valem tanto no kernel quanto no programa.
+ */
+int process_inject_arguments(struct process* process, int argc, char argv[][PEACHOS_MAX_ARGUMENT])
+{
+    if (argc <= 0 || argc > PEACHOS_MAX_ARGUMENTS)
     {
-        goto out;
+        return -EINVARG;
     }
 
+    size_t size = (size_t)(argc + 1) * sizeof(char*);
+    for (int i = 0; i < argc; i++)
+    {
+        size += strlen(argv[i]) + 1;
+    }
 
-out:
-    return res;
+    char** block = process_malloc(process, size);
+    if (!block)
+    {
+        return -ENOMEM;
+    }
+
+    char* text = (char*)(block + argc + 1);
+    for (int i = 0; i < argc; i++)
+    {
+        size_t len = strlen(argv[i]) + 1;
+        memcpy(text, argv[i], len);
+        block[i] = text;
+        text += len;
+    }
+    block[argc] = NULL;
+
+    process->arguments.argc = argc;
+    process->arguments.argv = block;
+    return PEACHOS_ALL_OK;
 }
 
 void process_get_arguments(struct process* process, int* argc, char*** argv)
@@ -248,323 +233,221 @@ void process_get_arguments(struct process* process, int* argc, char*** argv)
     *argv = process->arguments.argv;
 }
 
-int process_count_command_arguments(struct command_argument* root_argument)
+/* ---------------------------------------------------------------------------
+ * Carga
+ * ------------------------------------------------------------------------- */
+
+static int process_map_memory(struct process* process)
 {
-    struct command_argument* current = root_argument;
-    int i = 0;
-    while(current)
+    struct paging_4gb_chunk* dir = process->task->page_directory;
+
+    for (int i = 0; i < process->elf->segment_count; i++)
     {
-        i++;
-        current = current->next;
-    }
-
-    return i;
-}
-
-
-int process_inject_arguments(struct process* process, struct command_argument* root_argument)
-{
-    int res = 0;
-    struct command_argument* current = root_argument;
-    int i = 0;
-    int argc = process_count_command_arguments(root_argument);
-    if (argc == 0)
-    {
-        res = -EIO;
-        goto out;
-    }
-
-    char **argv = process_malloc(process, sizeof(const char*) * argc);
-    if (!argv)
-    {
-        res = -ENOMEM;
-        goto out;
-    }
-
-
-    while(current)
-    {
-        char* argument_str = process_malloc(process, sizeof(current->argument));
-        if (!argument_str)
-        {
-            res = -ENOMEM;
-            goto out;
-        }
-
-        strncpy(argument_str, current->argument, sizeof(current->argument));
-        argv[i] = argument_str;
-        current = current->next;
-        i++;
-    }
-
-    process->arguments.argc = argc;
-    process->arguments.argv = argv;
-out:
-    return res;
-}
-void process_free(struct process* process, void* ptr)
-{
-    // Unlink the pages from the process for the given address
-    struct process_allocation* allocation = process_get_allocation_by_addr(process, ptr);
-    if (!allocation)
-    {
-        // Oops its not our pointer.
-        return;
-    }
-
-    int res = paging_map_to(process->task->page_directory, allocation->ptr, allocation->ptr, paging_align_address(allocation->ptr+allocation->size), 0x00);
-    if (res < 0)
-    {
-        return;
-    }
-
-    // Unjoin the allocation
-    process_allocation_unjoin(process, ptr);
-
-    // We can now free the memory.
-    kfree(ptr);
-}
-
-static int process_load_binary(const char* filename, struct process* process)
-{
-    void* program_data_ptr = 0x00;
-    int res = 0;
-    int fd = fopen(filename, "r");
-    if (!fd)
-    {
-        res = -EIO;
-        goto out;
-    }
-
-    struct file_stat stat;
-    res = fstat(fd, &stat);
-    if (res != PEACHOS_ALL_OK)
-    {
-        goto out;
-    }
-
-    program_data_ptr = kzalloc(stat.filesize);
-    if (!program_data_ptr)
-    {
-        res = -ENOMEM;
-        goto out;
-    }
-
-    if (fread(program_data_ptr, stat.filesize, 1, fd) != 1)
-    {
-        res = -EIO;
-        goto out;
-    }
-
-    process->filetype = PROCESS_FILETYPE_BINARY;
-    process->ptr = program_data_ptr;
-    process->size = stat.filesize;
-
-out:
-    if (res < 0)
-    {
-        if (program_data_ptr)
-        {
-            kfree(program_data_ptr);
-        }
-    }
-    fclose(fd);
-    return res;
-}
-
-static int process_load_elf(const char* filename, struct process* process)
-{
-    int res = 0;
-    struct elf_file* elf_file = 0;
-    res = elf_load(filename, &elf_file);
-    if (ISERR(res))
-    {
-        goto out;
-    }
-
-    process->filetype = PROCESS_FILETYPE_ELF;
-    process->elf_file = elf_file;
-out:
-    return res;
-}
-static int process_load_data(const char* filename, struct process* process)
-{
-    int res = 0;
-    res = process_load_elf(filename, process);
-    if (res == -EINFORMAT)
-    {
-        res = process_load_binary(filename, process);
-    }
-
-    return res;
-}
-
-int process_map_binary(struct process* process)
-{
-    int res = 0;
-    paging_map_to(process->task->page_directory, (void*) PEACHOS_PROGRAM_VIRTUAL_ADDRESS, process->ptr, paging_align_address(process->ptr + process->size), PAGING_IS_PRESENT | PAGING_ACCESS_FROM_ALL | PAGING_IS_WRITEABLE);
-    return res;
-}
-
-static int process_map_elf(struct process* process)
-{
-    int res = 0;
-
-    struct elf_file* elf_file = process->elf_file;
-    struct elf_header* header = elf_header(elf_file);
-    struct elf32_phdr* phdrs = elf_pheader(header);
-    for (int i = 0; i < header->e_phnum; i++)
-    {
-        struct elf32_phdr* phdr = &phdrs[i];
-        void* phdr_phys_address = elf_phdr_phys_address(elf_file, phdr);
+        struct elf_segment* seg = &process->elf->segments[i];
         int flags = PAGING_IS_PRESENT | PAGING_ACCESS_FROM_ALL;
-        if (phdr->p_flags & PF_W)
+        if (seg->flags & PF_W)
         {
             flags |= PAGING_IS_WRITEABLE;
         }
-        res = paging_map_to(process->task->page_directory, paging_align_to_lower_page((void*)phdr->p_vaddr), paging_align_to_lower_page(phdr_phys_address), paging_align_address(phdr_phys_address+phdr->p_memsz), flags);
-        if (ISERR(res))
+        int res = paging_map_to(dir, (void*)seg->vaddr, seg->phys,
+                                (uint8_t*)seg->phys + seg->size, flags);
+        if (res < 0)
         {
+            return res;
+        }
+    }
+
+    return paging_map_to(dir, (void*)PEACHOS_PROGRAM_VIRTUAL_STACK_ADDRESS_END, process->stack,
+                         (uint8_t*)process->stack + PEACHOS_USER_PROGRAM_STACK_SIZE,
+                         PAGING_IS_PRESENT | PAGING_ACCESS_FROM_ALL | PAGING_IS_WRITEABLE);
+}
+
+static void process_free_resources(struct process* process)
+{
+    for (int fd = 0; fd < PEACHOS_MAX_PROCESS_FILES; fd++)
+    {
+        if (process->files[fd] != PROCESS_FD_FREE)
+        {
+            process_fd_close(process, fd);
+        }
+    }
+
+    if (process->task)
+    {
+        for (int i = 0; i < PEACHOS_MAX_PROGRAM_ALLOCATIONS; i++)
+        {
+            if (process->allocations[i].ptr)
+            {
+                process_free(process, process->allocations[i].ptr);
+            }
+        }
+        task_free(process->task);
+        process->task = NULL;
+    }
+
+    elf_close(process->elf);
+    kfree(process->stack);
+    kfree(process);
+}
+
+int process_load(const char* filename, struct process* parent, struct process** out)
+{
+    int slot = -1;
+    for (int i = 0; i < PEACHOS_MAX_PROCESSES; i++)
+    {
+        if (!processes[i])
+        {
+            slot = i;
             break;
         }
     }
-    return res;
-}
-int process_map_memory(struct process* process)
-{
-    int res = 0;
-
-    switch(process->filetype)
+    if (slot < 0)
     {
-        case PROCESS_FILETYPE_ELF:
-            res = process_map_elf(process);
-        break;
+        return -EISTKN;
+    }
 
-        case PROCESS_FILETYPE_BINARY:
-            res = process_map_binary(process);
-        break;
+    /* Inicializado: o original lia `_process` sem valor no caminho de erro (P03). */
+    struct process* process = kzalloc(sizeof(struct process));
+    if (!process)
+    {
+        return -ENOMEM;
+    }
 
-        default:
-            panic("process_map_memory: Invalid filetype\n");
+    int res = elf_load(filename, &process->elf);
+    if (res == PEACHOS_ALL_OK)
+    {
+        process->stack = kzalloc(PEACHOS_USER_PROGRAM_STACK_SIZE);
+        res = process->stack ? PEACHOS_ALL_OK : -ENOMEM;
+    }
+
+    if (res == PEACHOS_ALL_OK)
+    {
+        strlcpy(process->filename, filename, sizeof(process->filename));
+        strlcpy(process->cwd, parent ? parent->cwd : "0:/", sizeof(process->cwd));
+        process->id = (uint16_t)slot;
+        process->parent = parent;
+        process->files[PEACHOS_STDIN] = PROCESS_FD_CONSOLE;
+        process->files[PEACHOS_STDOUT] = PROCESS_FD_CONSOLE;
+        process->files[PEACHOS_STDERR] = PROCESS_FD_CONSOLE;
+
+        struct task* task = task_new(process);
+        if (ISERR(task))   /* o original testava ERROR_I(task) == 0 (P03) */
+        {
+            res = ERROR_I(task);
+        }
+        else
+        {
+            process->task = task;
+            task->registers.ip = process->elf->entry;
+            res = process_map_memory(process);
+        }
     }
 
     if (res < 0)
     {
-        goto out;
+        process_free_resources(process);
+        return res;
     }
 
-    // Finally map the stack
-    paging_map_to(process->task->page_directory, (void*)PEACHOS_PROGRAM_VIRTUAL_STACK_ADDRESS_END, process->stack, paging_align_address(process->stack+PEACHOS_USER_PROGRAM_STACK_SIZE), PAGING_IS_PRESENT | PAGING_ACCESS_FROM_ALL | PAGING_IS_WRITEABLE);
-out:
-    return res;
+    processes[slot] = process;
+    *out = process;
+    return PEACHOS_ALL_OK;
 }
 
-int process_get_free_slot()
+/* ---------------------------------------------------------------------------
+ * Fim de processo
+ * ------------------------------------------------------------------------- */
+
+void process_exit(struct process* process, int code)
+{
+    processes[process->id] = NULL;
+
+    struct process* parent = process->parent;
+    if (parent && !process_alive(parent))
+    {
+        parent = NULL;
+    }
+
+    if (parent && parent->task->state == TASK_BLOCKED &&
+        parent->task->wait == WAIT_CHILD && parent->task->wait_pid == process->id)
+    {
+        task_wake(parent->task, (uint32_t)code);
+    }
+
+    if (foreground == process)
+    {
+        foreground = parent;
+    }
+
+    /* Filhos órfãos continuam rodando, mas sem pai para notificar. */
+    for (int i = 0; i < PEACHOS_MAX_PROCESSES; i++)
+    {
+        if (processes[i] && processes[i]->parent == process)
+        {
+            processes[i]->parent = NULL;
+        }
+    }
+
+    process_free_resources(process);
+}
+
+int process_kill(int pid)
+{
+    struct process* process = process_get(pid);
+    if (!process)
+    {
+        return -ESRCH;
+    }
+    if (process->is_init)
+    {
+        return -EPERM;
+    }
+    process_exit(process, EXIT_INTERRUPTED);
+    return PEACHOS_ALL_OK;
+}
+
+struct process* process_foreground(void)
+{
+    return foreground;
+}
+
+void process_set_foreground(struct process* process)
+{
+    foreground = process;
+}
+
+void process_interrupt_foreground(void)
+{
+    struct process* fg = foreground;
+    if (!fg || fg->is_init)
+    {
+        return;
+    }
+    kprintf_color(0x0E, "^C\n");
+    process_exit(fg, EXIT_INTERRUPTED);
+}
+
+void process_ensure_init(void)
 {
     for (int i = 0; i < PEACHOS_MAX_PROCESSES; i++)
     {
-        if (processes[i] == 0)
-            return i;
-    }
-
-    return -EISTKN;
-}
-
-int process_load(const char* filename, struct process** process)
-{
-    int res = 0;
-    int process_slot = process_get_free_slot();
-    if (process_slot < 0)
-    {
-        res = -EISTKN;
-        goto out;
-    }
-
-    res = process_load_for_slot(filename, process, process_slot);
-out:
-    return res;
-}
-
-int process_load_switch(const char* filename, struct process** process)
-{
-    int res = process_load(filename, process);
-    if (res == 0)
-    {
-        process_switch(*process);
-    }
-
-    return res;
-}
-
-int process_load_for_slot(const char* filename, struct process** process, int process_slot)
-{
-    int res = 0;
-    struct process* _process;
-
-    if (process_get(process_slot) != 0)
-    {
-        res = -EISTKN;
-        goto out;
-    }
-
-    _process = kzalloc(sizeof(struct process));
-    if (!_process)
-    {
-        res = -ENOMEM;
-        goto out;
-    }
-
-    process_init(_process);
-    res = process_load_data(filename, _process);
-    if (res < 0)
-    {
-        goto out;
-    }
-
-    _process->stack = kzalloc(PEACHOS_USER_PROGRAM_STACK_SIZE);
-    if (!_process->stack)
-    {
-        res = -ENOMEM;
-        goto out;
-    }
-
-    strncpy(_process->filename, filename, sizeof(_process->filename));
-    _process->id = process_slot;
-
-    // Create a task
-    _process->task = task_new(_process);
-    if (ERROR_I(_process->task) == 0)
-    {
-        res = ERROR_I(_process->task);
-
-        // Task is NULL due to error code being returned in task_new.
-        _process->task = NULL;
-        goto out;
-    }
-
-
-    res = process_map_memory(_process);
-    if (res < 0)
-    {
-        goto out;
-    }
-
-    *process = _process;
-
-    // Add the process to the array
-    processes[process_slot] = _process;
-
-out:
-    if (ISERR(res))
-    {
-        if (_process)
+        if (processes[i] && processes[i]->is_init)
         {
-            process_free_process(_process);
-            _process = NULL;
-            *process = NULL;
+            return;
         }
-
-       // Free the process data
     }
-    return res;
+
+    struct process* init;
+    int res = process_load(PEACHOS_INIT_PROGRAM, NULL, &init);
+    if (res < 0)
+    {
+        panic("nao foi possivel carregar %s: %s", PEACHOS_INIT_PROGRAM, peachos_strerror(res));
+    }
+
+    char argv[1][PEACHOS_MAX_ARGUMENT];
+    strlcpy(argv[0], path_basename(PEACHOS_INIT_PROGRAM), sizeof(argv[0]));
+    process_inject_arguments(init, 1, argv);
+
+    init->is_init = true;
+    foreground = init;
 }

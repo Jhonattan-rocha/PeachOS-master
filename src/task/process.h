@@ -1,15 +1,25 @@
-#ifndef PROCESS_H
-#define PROCESS_H
+#ifndef PEACHOS_PROCESS_H
+#define PEACHOS_PROCESS_H
+
+/**
+ * @file process.h
+ * @brief Processos: um programa carregado + seus recursos.
+ *
+ * Um processo é dono de: uma tarefa (registradores + diretório de páginas),
+ * os segmentos do ELF, a pilha, as alocações feitas com malloc, a tabela de
+ * arquivos abertos, o diretório atual e o buffer de teclado.
+ *
+ * Primeiro plano: o processo que recebe o teclado. Ao executar um programa
+ * pelo shell, o filho vira o primeiro plano e o shell fica BLOQUEADO até
+ * ele terminar; Ctrl+C encerra o processo em primeiro plano.
+ */
+
 #include <stdint.h>
 #include <stdbool.h>
-
-#include "task.h"
+#include <stddef.h>
 #include "config.h"
-
-#define PROCESS_FILETYPE_ELF 0
-#define PROCESS_FILETYPE_BINARY 1
-
-typedef unsigned char PROCESS_FILETYPE;
+#include "task/task.h"
+#include "peachos/types.h"
 
 struct process_allocation
 {
@@ -17,69 +27,83 @@ struct process_allocation
     size_t size;
 };
 
-struct command_argument
-{
-    char argument[512];
-    struct command_argument* next;
-};
-
-struct process_arguments
-{
-    int argc;
-    char** argv;
-};
+/* Valores especiais na tabela de arquivos do processo. Os fds da VFS vão de
+ * 1 a PEACHOS_MAX_FILE_DESCRIPTORS; o console usa um valor POSITIVO fora
+ * dessa faixa, para não ser confundido com um código de erro negativo. */
+#define PROCESS_FD_FREE     0
+#define PROCESS_FD_CONSOLE  0x10000
 
 struct process
 {
-    // The process id
     uint16_t id;
-
     char filename[PEACHOS_MAX_PATH];
-
-    // The main process task
     struct task* task;
 
-    // The memory (malloc) allocations of the process
-    struct process_allocation allocations[PEACHOS_MAX_PROGRAM_ALLOCATIONS];
-
-    PROCESS_FILETYPE filetype;
-
-    union
-    {
-        // The physical pointer to the process memory.
-        void* ptr;
-        struct elf_file* elf_file;
-    };
-    
-
-    // The physical pointer to the stack memory
+    struct elf_file* elf;
     void* stack;
 
-    // The size of the data pointed to by "ptr"
-    uint32_t size;
+    struct process_allocation allocations[PEACHOS_MAX_PROGRAM_ALLOCATIONS];
+
+    /** fd do usuário → fd da VFS (ou PROCESS_FD_CONSOLE / PROCESS_FD_FREE) */
+    int files[PEACHOS_MAX_PROCESS_FILES];
+
+    char cwd[PEACHOS_MAX_PATH];
 
     struct keyboard_buffer
     {
         char buffer[PEACHOS_KEYBOARD_BUFFER_SIZE];
-        int tail;
-        int head;
+        uint32_t tail;
+        uint32_t head;
     } keyboard;
 
-    // The arguments of the process.
     struct process_arguments arguments;
+
+    struct process* parent;
+    bool is_init;
 };
 
-int process_switch(struct process* process);
-int process_load_switch(const char* filename, struct process** process);
-int process_load(const char* filename, struct process** process);
-int process_load_for_slot(const char* filename, struct process** process, int process_slot);
-struct process* process_current();
+/**
+ * Carrega @p filename (caminho absoluto) num slot livre. A tarefa nasce
+ * pronta para rodar, com stdin/stdout/stderr ligados ao console.
+ */
+int process_load(const char* filename, struct process* parent, struct process** out);
+
+struct process* process_current(void);
 struct process* process_get(int process_id);
+
+/** Copia os argumentos (kernel) para a memória do processo. */
+int process_inject_arguments(struct process* process, int argc, char argv[][PEACHOS_MAX_ARGUMENT]);
+void process_get_arguments(struct process* process, int* argc, char*** argv);
+
 void* process_malloc(struct process* process, size_t size);
 void process_free(struct process* process, void* ptr);
 
-void process_get_arguments(struct process* process, int* argc, char*** argv);
-int process_inject_arguments(struct process* process, struct command_argument* root_argument);
-int process_terminate(struct process* process);
+/**
+ * Encerra o processo com @p code: acorda o pai se ele estiver esperando,
+ * devolve o teclado ao pai e libera todos os recursos. Pode ser chamado
+ * para o próprio processo atual (exit, exceção, Ctrl+C).
+ */
+void process_exit(struct process* process, int code);
+
+/** Encerra o processo @p pid (não pode ser o init). */
+int process_kill(int pid);
+
+struct process* process_foreground(void);
+void process_set_foreground(struct process* process);
+
+/** Ctrl+C: encerra o processo em primeiro plano (exceto o shell inicial). */
+void process_interrupt_foreground(void);
+
+/** Garante que o programa inicial (shell) existe; recria se preciso. */
+void process_ensure_init(void);
+
+/* Tabela de arquivos do processo */
+int process_fd_install(struct process* process, int vfs_fd);
+int process_fd_get(struct process* process, int fd);
+int process_fd_close(struct process* process, int fd);
+
+/** Bytes de memória do kernel reservados para o processo. */
+uint32_t process_memory_usage(struct process* process);
+int process_count(void);
 
 #endif

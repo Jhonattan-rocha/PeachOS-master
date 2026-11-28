@@ -1,280 +1,280 @@
-#include "file.h"
+#include "fs/file.h"
 #include "config.h"
-#include "memory/memory.h"
-#include "memory/heap/kheap.h"
-#include "string/string.h"
-#include "disk/disk.h"
-#include "fat/fat16.h"
-#include "status.h"
 #include "kernel.h"
+#include "status.h"
+#include "console/console.h"
+#include "memory/heap/kheap.h"
+#include "lib/string.h"
+#include "disk/disk.h"
+#include "fs/fat/fat16.h"
 
-struct filesystem* filesystems[PEACHOS_MAX_FILESYSTEMS];
-struct file_descriptor* file_descriptors[PEACHOS_MAX_FILE_DESCRIPTORS];
-
-static struct filesystem** fs_get_free_filesystem()
-{
-    int i = 0;
-    for (i = 0; i < PEACHOS_MAX_FILESYSTEMS; i++)
-    {
-        if (filesystems[i] == 0)
-        {
-            return &filesystems[i];
-        }
-    }
-
-    return 0;
-}
+static struct filesystem* filesystems[PEACHOS_MAX_FILESYSTEMS];
+static struct file_descriptor* file_descriptors[PEACHOS_MAX_FILE_DESCRIPTORS];
 
 void fs_insert_filesystem(struct filesystem* filesystem)
 {
-    struct filesystem** fs;
-    fs = fs_get_free_filesystem();
-    if (!fs)
+    for (int i = 0; i < PEACHOS_MAX_FILESYSTEMS; i++)
     {
-        print("Problem inserting filesystem"); 
-        while(1) {}
-    }
-
-    *fs = filesystem;
-}
-
-static void fs_static_load()
-{
-    fs_insert_filesystem(fat16_init());
-}
-
-void fs_load()
-{
-    memset(filesystems, 0, sizeof(filesystems));
-    fs_static_load();
-}
-
-void fs_init()
-{
-    memset(file_descriptors, 0, sizeof(file_descriptors));
-    fs_load();
-}
-
-static void file_free_descriptor(struct file_descriptor* desc)
-{
-    file_descriptors[desc->index-1] = 0x00;
-    kfree(desc);
-}
-
-static int file_new_descriptor(struct file_descriptor** desc_out)
-{
-    int res = -ENOMEM;
-    for (int i = 0; i < PEACHOS_MAX_FILE_DESCRIPTORS; i++)
-    {
-        if (file_descriptors[i] == 0)
+        if (!filesystems[i])
         {
-            struct file_descriptor* desc = kzalloc(sizeof(struct file_descriptor));
-            // Descriptors start at 1
-            desc->index = i + 1;
-            file_descriptors[i] = desc;
-            *desc_out = desc;
-            res = 0;
-            break;
+            filesystems[i] = filesystem;
+            return;
         }
     }
-
-    return res;
+    panic("fs_insert_filesystem: tabela de sistemas de arquivos cheia");
 }
 
-static struct file_descriptor* file_get_descriptor(int fd)
+void fs_init(void)
 {
-    if (fd <= 0 || fd >= PEACHOS_MAX_FILE_DESCRIPTORS)
-    {
-        return 0;
-    }
-
-    // Descriptors start at 1
-    int index = fd - 1;
-    return file_descriptors[index];
+    memset(file_descriptors, 0, sizeof(file_descriptors));
+    memset(filesystems, 0, sizeof(filesystems));
+    fs_insert_filesystem(fat16_init());
 }
 
 struct filesystem* fs_resolve(struct disk* disk)
 {
-    struct filesystem* fs = 0;
     for (int i = 0; i < PEACHOS_MAX_FILESYSTEMS; i++)
     {
-        if (filesystems[i] != 0 && filesystems[i]->resolve(disk) == 0)
+        if (filesystems[i] && filesystems[i]->resolve(disk) == PEACHOS_ALL_OK)
         {
-            fs = filesystems[i];
-            break;
+            return filesystems[i];
         }
     }
-
-    return fs;
+    return NULL;
 }
 
 FILE_MODE file_get_mode_by_string(const char* str)
 {
-    FILE_MODE mode = FILE_MODE_INVALID;
-    if (strncmp(str, "r", 1) == 0)
+    if (str[0] == '\0' || str[1] != '\0')
     {
-        mode = FILE_MODE_READ;
+        return FILE_MODE_INVALID;
     }
-    else if(strncmp(str, "w", 1) == 0)
+    switch (str[0])
     {
-        mode = FILE_MODE_WRITE;
+    case 'r': return FILE_MODE_READ;
+    case 'w': return FILE_MODE_WRITE;
+    case 'a': return FILE_MODE_APPEND;
+    default:  return FILE_MODE_INVALID;
     }
-    else if(strncmp(str, "a", 1) == 0)
-    {
-        mode = FILE_MODE_APPEND;
-    }
-    return mode;
 }
 
-int fopen(const char* filename, const char* mode_str)
+static int file_new_descriptor(struct file_descriptor** desc_out)
 {
-    int res = 0;
-    struct disk* disk = NULL;
-    FILE_MODE mode = FILE_MODE_INVALID;
-    void* descriptor_private_data = NULL;
-    struct file_descriptor* desc = 0;
-    struct path_root* root_path = pathparser_parse(filename, NULL);
-    if (!root_path)
+    for (int i = 0; i < PEACHOS_MAX_FILE_DESCRIPTORS; i++)
     {
-        res = -EINVARG;
-        goto out;
+        if (!file_descriptors[i])
+        {
+            struct file_descriptor* desc = kzalloc(sizeof(struct file_descriptor));
+            if (!desc)
+            {
+                return -ENOMEM;
+            }
+            desc->index = i + 1;   /* descritores começam em 1 */
+            file_descriptors[i] = desc;
+            *desc_out = desc;
+            return PEACHOS_ALL_OK;
+        }
+    }
+    return -EMFILE;
+}
+
+static void file_free_descriptor(struct file_descriptor* desc)
+{
+    file_descriptors[desc->index - 1] = NULL;
+    kfree(desc);
+}
+
+static struct file_descriptor* file_get_descriptor(int fd)
+{
+    if (fd <= 0 || fd > PEACHOS_MAX_FILE_DESCRIPTORS)
+    {
+        return NULL;
+    }
+    return file_descriptors[fd - 1];
+}
+
+/* Decompõe o caminho e encontra o disco + sistema de arquivos dele. */
+static int vfs_resolve(const char* path, struct path_root** root_out, struct disk** disk_out)
+{
+    struct path_root* root = pathparser_parse(path, NULL);
+    if (!root)
+    {
+        return -EBADPATH;
     }
 
-    // Ensure the disk we are reading from exists
-    disk = disk_get(root_path->drive_no);
-    if (!disk)
+    struct disk* disk = disk_get(root->drive_no);
+    if (!disk || !disk->filesystem)
     {
-        res = -EIO;
-        goto out;
+        pathparser_free(root);
+        return -ENODEV;
     }
 
-    if (!disk->filesystem)
-    {
-        res = -EIO;
-        goto out;
-    }
+    *root_out = root;
+    *disk_out = disk;
+    return PEACHOS_ALL_OK;
+}
 
-    mode = file_get_mode_by_string(mode_str);
+int vfs_open(const char* path, const char* mode_str)
+{
+    FILE_MODE mode = file_get_mode_by_string(mode_str);
     if (mode == FILE_MODE_INVALID)
     {
-        res = -EINVARG;
-        goto out;
+        return -EINVARG;
     }
 
-    descriptor_private_data = disk->filesystem->open(disk, root_path->first, mode);
-    if (ISERR(descriptor_private_data))
+    struct path_root* root;
+    struct disk* disk;
+    int res = vfs_resolve(path, &root, &disk);
+    if (res < 0)
     {
-        res = ERROR_I(descriptor_private_data);
-        goto out;
+        return res;
     }
 
-    
+    void* private = disk->filesystem->open(disk, root->first, mode);
+    /* O driver não guarda referências ao caminho: pode liberar já.
+     * O original nunca liberava o caminho num fopen bem-sucedido (F03). */
+    pathparser_free(root);
+    if (ISERR(private))
+    {
+        return ERROR_I(private);
+    }
+
+    struct file_descriptor* desc = NULL;
     res = file_new_descriptor(&desc);
     if (res < 0)
     {
-        goto out;
+        disk->filesystem->close(private);
+        return res;
     }
+
     desc->filesystem = disk->filesystem;
-    desc->private = descriptor_private_data;
+    desc->private = private;
     desc->disk = disk;
-    res = desc->index;
+    return desc->index;
+}
 
-out:
+int vfs_read(int fd, void* buf, uint32_t size)
+{
+    struct file_descriptor* desc = file_get_descriptor(fd);
+    if (!desc)
+    {
+        return -EBADF;
+    }
+    return desc->filesystem->read(desc->disk, desc->private, buf, size);
+}
 
+int vfs_write(int fd, const void* buf, uint32_t size)
+{
+    struct file_descriptor* desc = file_get_descriptor(fd);
+    if (!desc)
+    {
+        return -EBADF;
+    }
+    if (!desc->filesystem->write)
+    {
+        return -ERDONLY;
+    }
+    return desc->filesystem->write(desc->disk, desc->private, buf, size);
+}
+
+int vfs_seek(int fd, int32_t offset, FILE_SEEK_MODE whence)
+{
+    struct file_descriptor* desc = file_get_descriptor(fd);
+    if (!desc)
+    {
+        return -EBADF;
+    }
+    return desc->filesystem->seek(desc->private, offset, whence);
+}
+
+int vfs_stat(int fd, struct peachos_stat* stat)
+{
+    struct file_descriptor* desc = file_get_descriptor(fd);
+    if (!desc)
+    {
+        return -EBADF;
+    }
+    return desc->filesystem->stat(desc->disk, desc->private, stat);
+}
+
+int vfs_stat_path(const char* path, struct peachos_stat* stat)
+{
+    int fd = vfs_open(path, "r");
+    if (fd < 0)
+    {
+        return fd;
+    }
+    int res = vfs_stat(fd, stat);
+    vfs_close(fd);
+    return res;
+}
+
+int vfs_readdir(int fd, struct peachos_dirent* out)
+{
+    struct file_descriptor* desc = file_get_descriptor(fd);
+    if (!desc)
+    {
+        return -EBADF;
+    }
+    if (!desc->filesystem->readdir)
+    {
+        return -EUNIMP;
+    }
+    return desc->filesystem->readdir(desc->disk, desc->private, out);
+}
+
+int vfs_close(int fd)
+{
+    struct file_descriptor* desc = file_get_descriptor(fd);
+    if (!desc)
+    {
+        return -EBADF;
+    }
+
+    int res = desc->filesystem->close(desc->private);
+    file_free_descriptor(desc);
+    return res;
+}
+
+int vfs_mkdir(const char* path)
+{
+    struct path_root* root;
+    struct disk* disk;
+    int res = vfs_resolve(path, &root, &disk);
     if (res < 0)
     {
-        // ERROR
-        if (root_path)
+        return res;
+    }
+
+    res = disk->filesystem->mkdir ? disk->filesystem->mkdir(disk, root->first) : -ERDONLY;
+    pathparser_free(root);
+    return res;
+}
+
+int vfs_unlink(const char* path)
+{
+    struct path_root* root;
+    struct disk* disk;
+    int res = vfs_resolve(path, &root, &disk);
+    if (res < 0)
+    {
+        return res;
+    }
+
+    res = disk->filesystem->unlink ? disk->filesystem->unlink(disk, root->first) : -ERDONLY;
+    pathparser_free(root);
+    return res;
+}
+
+int vfs_open_count(void)
+{
+    int count = 0;
+    for (int i = 0; i < PEACHOS_MAX_FILE_DESCRIPTORS; i++)
+    {
+        if (file_descriptors[i])
         {
-            pathparser_free(root_path);
-            root_path = NULL;
+            count++;
         }
-
-        if (disk && descriptor_private_data)
-        {
-            disk->filesystem->close(descriptor_private_data);
-            descriptor_private_data = NULL;
-        }
-
-        if (desc)
-        {
-            file_free_descriptor(desc);
-            desc = NULL;
-        }
-
-
-        // fopen shouldnt return negative values
-        res = 0;
     }
-
-    return res;
-}
-
-int fstat(int fd, struct file_stat* stat)
-{
-    int res = 0;
-    struct file_descriptor* desc = file_get_descriptor(fd);
-    if (!desc)
-    {
-        res = -EIO;
-        goto out;
-    }
-
-    res = desc->filesystem->stat(desc->disk, desc->private, stat);
-out:
-    return res;
-}
-
-int fclose(int fd)
-{
-    int res = 0;
-    struct file_descriptor* desc = file_get_descriptor(fd);
-    if (!desc)
-    {
-        res = -EIO;
-        goto out;
-    }
-
-    res = desc->filesystem->close(desc->private);
-    if (res == PEACHOS_ALL_OK)
-    {
-        file_free_descriptor(desc);
-    }
-out:
-    return res;
-}
-
-int fseek(int fd, int offset, FILE_SEEK_MODE whence)
-{
-    int res = 0;
-    struct file_descriptor* desc = file_get_descriptor(fd);
-    if (!desc)
-    {
-        res = -EIO;
-        goto out;
-    }
-
-    res = desc->filesystem->seek(desc->private, offset, whence);
-out:
-    return res;
-}
-int fread(void* ptr, uint32_t size, uint32_t nmemb, int fd)
-{
-    int res = 0;
-    if (size == 0 || nmemb == 0 || fd < 1)
-    {
-        res = -EINVARG;
-        goto out;
-    }
-
-    struct file_descriptor* desc = file_get_descriptor(fd);
-    if (!desc)
-    {
-        res = -EINVARG;
-        goto out;
-    }
-
-    res = desc->filesystem->read(desc->disk, desc->private, size, nmemb, (char*) ptr);
-out:
-    return res;
+    return count;
 }

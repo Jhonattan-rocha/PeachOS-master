@@ -1,39 +1,77 @@
 #ifndef PEACHOS_H
 #define PEACHOS_H
+
+/**
+ * @file peachos.h
+ * @brief API do PeachOS para programas de usuário (libpeach).
+ *
+ * Funções que retornam int seguem a convenção do kernel: >= 0 sucesso,
+ * < 0 é -código de erro (use peachos_strerror para o texto).
+ */
+
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include "peachos/types.h"
+#include "peachos/syscall.h"
+#include "peachos/errno.h"
+#include "lib/strerror.h"
 
-struct command_argument
-{
-    char argument[512];
-    struct command_argument* next;
-};
+/* ---- Console ---------------------------------------------------------- */
+void print(const char* str);
+void peachos_putchar(char c);
+/** Tecla do buffer, ou 0 se não houver (não bloqueia). */
+int peachos_getkey(void);
+/** Espera uma tecla. */
+int peachos_getkeyblock(void);
+/** Lê uma linha com eco e Backspace; devolve o tamanho. */
+int peachos_terminal_readline(char* out, int max, bool output_while_typing);
+void clear(void);
 
-struct process_arguments
-{
-    int argc;
-    char** argv;
-};
-
-void mkdir(const char* path);
-void echo(const char* str);
-void ls(const char* path);
-int lss(const char* path, char output[][108], int max_items);
-void cat(const char* path);
-void print(const char* filename);
-int peachos_getkey();
-void clear();
-
+/* ---- Memória ---------------------------------------------------------- */
 void* peachos_malloc(size_t size);
 void peachos_free(void* ptr);
-void peachos_putchar(char c);
-int peachos_getkeyblock();
-void peachos_terminal_readline(char* out, int max, bool output_while_typing);
-void peachos_process_load_start(const char* filename);
-struct command_argument* peachos_parse_command(const char* command, int max);
+
+/* ---- Processos -------------------------------------------------------- */
+void exit(int code) __attribute__((noreturn));
+void peachos_exit(void) __attribute__((noreturn));
+int getpid(void);
+int kill(int pid);
+/** Inicia um programa em segundo plano; devolve o pid. */
+int peachos_process_load_start(const char* filename);
 void peachos_process_get_arguments(struct process_arguments* arguments);
+/** Executa e espera (código de saída). Formato do curso. */
 int peachos_system(struct command_argument* arguments);
+/** Como peachos_system, com flags (PEACHOS_SYSTEM_BACKGROUND). */
+int peachos_system_flags(struct command_argument* arguments, int flags);
+/** Divide a linha em argumentos e executa (espera terminar). */
 int peachos_system_run(const char* command);
-int peachos_user_command_run(const char* command, const char* current_dir);
-void peachos_exit();
+int peachos_procinfo(int slot, struct peachos_procinfo* out);
+
+/* ---- Arquivos --------------------------------------------------------- */
+int open(const char* path, const char* mode);
+int read(int fd, void* buf, size_t size);
+int write(int fd, const void* buf, size_t size);
+int close(int fd);
+int lseek(int fd, int offset, int whence);
+int fstat(int fd, struct peachos_stat* out);
+int stat(const char* path, struct peachos_stat* out);
+/** Próxima entrada de um diretório aberto com open(path, "r"): 1, 0 (fim) ou erro. */
+int readdir(int fd, struct peachos_dirent* out);
+int mkdir(const char* path);
+int unlink(const char* path);
+int chdir(const char* path);
+int getcwd(char* buf, size_t size);
+
+/* ---- Sistema ---------------------------------------------------------- */
+int msleep(unsigned ms);
+unsigned uptime_ms(void);
+int peachos_meminfo(struct peachos_meminfo* out);
+void poweroff(void) __attribute__((noreturn));
+void reboot(void) __attribute__((noreturn));
+int peachos_sum(int a, int b);
+
+/* Uso interno (stubs) */
+int peachos_getkey_wait(int wait);
+
 #endif

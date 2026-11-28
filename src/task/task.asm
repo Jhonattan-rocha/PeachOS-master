@@ -1,52 +1,48 @@
+; =============================================================================
+; Troca de contexto para o ring 3
+; -----------------------------------------------------------------------------
+; Não existe instrução "pule para o ring 3". O truque é montar na pilha um
+; frame igual ao que a CPU montaria ao ser interrompida em ring 3 e executar
+; `iretd`, que desempilha EIP, CS, EFLAGS, ESP e SS — trocando o nível de
+; privilégio porque o CS tem RPL 3.
+;
+; struct registers (task.h): edi=0 esi=4 ebp=8 ebx=12 edx=16 ecx=20 eax=24
+;                            ip=28 cs=32 flags=36 esp=40 ss=44
+; =============================================================================
+
 [BITS 32]
-section .asm
+section .text
 
 global restore_general_purpose_registers
 global task_return
 global user_registers
 
-; void task_return(struct registers* regs);
+; void task_return(struct registers* regs) — não retorna
 task_return:
-    mov ebp, esp
-    ; PUSH THE DATA SEGMENT (SS WILL BE FINE)
-    ; PUSH THE STACK ADDRESS
-    ; PUSH THE FLAGS
-    ; PUSH THE CODE SEGMENT
-    ; PUSH IP
+    mov ebx, [esp+4]            ; regs
 
-    ; Let's access the structure passed to us
-    mov ebx, [ebp+4]
-    ; push the data/stack selector
-    push dword [ebx+44]
-    ; Push the stack pointer
-    push dword [ebx+40]
-
-    ; Push the flags
+    push dword [ebx+44]         ; SS do usuário
+    push dword [ebx+40]         ; ESP do usuário
     mov eax, [ebx+36]
-    or eax, 0x200 ; interrupt enable flag set
-    push eax
+    or eax, 0x200               ; IF = 1: interrupções ligadas no programa
+    push eax                    ; EFLAGS
+    push dword [ebx+32]         ; CS do usuário
+    push dword [ebx+28]         ; EIP
 
-    ; Push the code segment
-    push dword [ebx+32]
-
-    ; Push the IP to execute
-    push dword [ebx+28]
-
-    ; Setup some segment registers
-    mov ax, [ebx+44]
+    mov ax, [ebx+44]            ; seletores de dados do usuário
     mov ds, ax
     mov es, ax
     mov fs, ax
     mov gs, ax
 
-    push dword [ebp+4]
+    push ebx
     call restore_general_purpose_registers
     add esp, 4
 
-    ; Let's leave kernel land and execute in user land!
     iretd
-    
-; void restore_general_purpose_registers(struct registers* regs);
+
+; void restore_general_purpose_registers(struct registers* regs)
+; EBX é restaurado por último porque é o ponteiro que estamos usando.
 restore_general_purpose_registers:
     push ebp
     mov ebp, esp
@@ -58,10 +54,10 @@ restore_general_purpose_registers:
     mov ecx, [ebx+20]
     mov eax, [ebx+24]
     mov ebx, [ebx+12]
-    add esp, 4
+    add esp, 4                  ; descarta o EBP salvo (já restauramos o do usuário)
     ret
 
-; void user_registers()
+; void user_registers(void) — seletores de dados do ring 3
 user_registers:
     mov ax, 0x23
     mov ds, ax

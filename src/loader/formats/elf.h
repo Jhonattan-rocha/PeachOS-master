@@ -124,7 +124,6 @@ struct elf32_sym
     elf32_half st_shndx;
 } __attribute__((packed));
 
-void* elf_get_entry_ptr(struct elf_header* elf_header);
-uint32_t elf_get_entry(struct elf_header* elf_header);
+#define EM_386 3   /* e_machine: Intel 80386 */
 
 #endif

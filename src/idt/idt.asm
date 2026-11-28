@@ -1,16 +1,34 @@
-section .asm
+; =============================================================================
+; Stubs de interrupção
+; -----------------------------------------------------------------------------
+; Cada vetor 0..255 tem um stub que deixa a pilha num formato único
+; (struct interrupt_frame em idt.h) e chama interrupt_handler(frame).
+;
+; Algumas exceções (8, 10–14, 17, 21, 29, 30) recebem um código de erro
+; empilhado pela própria CPU; as demais não. Para o frame ficar igual em
+; todos os casos, os stubs das outras empilham um 0 no lugar. O código
+; original usava um único stub para todas e ficava desalinhado (bug I02).
+;
+; Retorno de valores: o tratador em C escreve o resultado de uma syscall em
+; frame->eax; o `popad` coloca esse valor em EAX antes do `iretd`. (O código
+; original guardava o resultado numa variável global `tmp_res`.)
+; =============================================================================
 
-extern int21h_handler
-extern no_interrupt_handler
-extern isr80h_handler
+[BITS 32]
+section .text
+
 extern interrupt_handler
 
 global idt_load
-global no_interrupt
 global enable_interrupts
 global disable_interrupts
-global isr80h_wrapper
 global interrupt_pointer_table
+
+; void idt_load(struct idtr_desc* ptr)
+idt_load:
+    mov eax, [esp+4]
+    lidt [eax]
+    ret
 
 enable_interrupts:
     sti
@@ -20,89 +38,43 @@ disable_interrupts:
     cli
     ret
 
-
-idt_load:
-    push ebp
-    mov ebp, esp
-
-    mov ebx, [ebp+8]
-    lidt [ebx]
-    pop ebp    
-    ret
-
-
-no_interrupt:
-    pushad
-    call no_interrupt_handler
-    popad
-    iret
-
-%macro interrupt 1
-    global int%1
-    int%1:
-        ; INTERRUPT FRAME START
-        ; ALREADY PUSHED TO US BY THE PROCESSOR UPON ENTRY TO THIS INTERRUPT
-        ; uint32_t ip
-        ; uint32_t cs;
-        ; uint32_t flags
-        ; uint32_t sp;
-        ; uint32_t ss;
-        ; Pushes the general purpose registers to the stack
-        pushad
-        ; Interrupt frame end
-        push esp
-        push dword %1
-        call interrupt_handler
-        add esp, 8
-        popad
-        iret
+%macro ISR_NOERR 1
+isr%1:
+    push dword 0                ; código de erro falso
+    push dword %1               ; número do vetor
+    jmp isr_common
 %endmacro
 
+%macro ISR_ERR 1
+isr%1:
+    push dword %1               ; a CPU já empilhou o código de erro
+    jmp isr_common
+%endmacro
+
+isr_common:
+    pushad
+    cld                         ; o C assume a flag de direção zerada
+    push esp                    ; argumento: struct interrupt_frame*
+    call interrupt_handler
+    add esp, 4
+    popad
+    add esp, 8                  ; descarta int_no e error_code
+    iretd
+
 %assign i 0
-%rep 512
-    interrupt i
+%rep 256
+    %if i == 8 || (i >= 10 && i <= 14) || i == 17 || i == 21 || i == 29 || i == 30
+        ISR_ERR i
+    %else
+        ISR_NOERR i
+    %endif
 %assign i i+1
 %endrep
 
-isr80h_wrapper:
-    ; INTERRUPT FRAME START
-    ; ALREADY PUSHED TO US BY THE PROCESSOR UPON ENTRY TO THIS INTERRUPT
-    ; uint32_t ip
-    ; uint32_t cs;
-    ; uint32_t flags
-    ; uint32_t sp;
-    ; uint32_t ss;
-    ; Pushes the general purpose registers to the stack
-    pushad
-    
-    ; INTERRUPT FRAME END
-
-    ; Push the stack pointer so that we are pointing to the interrupt frame
-    push esp
-
-    ; EAX holds our command lets push it to the stack for isr80h_handler
-    push eax
-    call isr80h_handler
-    mov dword[tmp_res], eax
-    add esp, 8
-
-    ; Restore general purpose registers for user land
-    popad
-    mov eax, [tmp_res]
-    iretd
-
-section .data
-; Inside here is stored the return result from isr80h_handler
-tmp_res: dd 0
-
-
-%macro interrupt_array_entry 1
-    dd int%1
-%endmacro
-
+section .rodata
 interrupt_pointer_table:
 %assign i 0
-%rep 512
-    interrupt_array_entry i
+%rep 256
+    dd isr %+ i
 %assign i i+1
 %endrep

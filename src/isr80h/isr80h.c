@@ -1,27 +1,94 @@
-#include "isr80h.h"
+#include "isr80h/isr80h.h"
 #include "idt/idt.h"
-#include "misc/misc.h"
-#include "io/io.h"
-#include "heap/heap.h"
-#include "process/process.h"
-#include "inter_commands/inter_commands.h"
+#include "task/task.h"
+#include "task/process.h"
+#include "task/uaccess.h"
+#include "fs/pparser.h"
+#include "kernel.h"
+#include "status.h"
+#include "config.h"
 
-void isr80h_register_commands()
+static ISR80H_COMMAND isr80h_commands[SYS_COUNT];
+
+void isr80h_register_command(int command_id, ISR80H_COMMAND command)
 {
-    isr80h_register_command(SYSTEM_COMMAND0_SUM, isr80h_command0_sum);
-    isr80h_register_command(SYSTEM_COMMAND1_PRINT, isr80h_command1_print);
-    isr80h_register_command(SYSTEM_COMMAND2_GETKEY, isr80h_command2_getkey);
-    isr80h_register_command(SYSTEM_COMMAND3_PUTCHAR, isr80h_command3_putchar);
-    isr80h_register_command(SYSTEM_COMMAND4_MALLOC, isr80h_command4_malloc);
-    isr80h_register_command(SYSTEM_COMMAND5_FREE, isr80h_command5_free);
-    isr80h_register_command(SYSTEM_COMMAND6_PROCESS_LOAD_START, isr80h_command6_process_load_start);
-    isr80h_register_command(SYSTEM_COMMAND7_INVOKE_SYSTEM_COMMAND, isr80h_command7_invoke_system_command);
-    isr80h_register_command(SYSTEM_COMMAND8_GET_PROGRAM_ARGUMENTS, isr80h_command8_get_program_arguments);
-    isr80h_register_command(SYSTEM_COMMAND9_EXIT, isr80h_command9_exit);
-    isr80h_register_command(SYSTEM_COMMAND10_ECHO, isr80h_command10_echo);
-    isr80h_register_command(SYSTEM_COMMAND11_LS, isr80h_command11_ls);
-    isr80h_register_command(SYSTEM_COMMAND12_MKDIR, isr80h_command12_mkdir);
-    isr80h_register_command(SYSTEM_COMMAND13_CLEAR, isr80h_command13_clear);
-    isr80h_register_command(SYSTEM_COMMAND14_CAT, isr80h_command14_cat);
-    isr80h_register_command(SYSTEM_COMMAND15_LS_V2, isr80h_command15_ls_v2);
+    if (command_id < 0 || command_id >= SYS_COUNT)
+    {
+        panic("syscall %d fora dos limites", command_id);
+    }
+    if (isr80h_commands[command_id])
+    {
+        panic("syscall %d registrada duas vezes", command_id);
+    }
+    isr80h_commands[command_id] = command;
+}
+
+void isr80h_register_commands(void)
+{
+    isr80h_register_command(SYS_SUM, isr80h_command_sum);
+    isr80h_register_command(SYS_PRINT, isr80h_command_print);
+    isr80h_register_command(SYS_GETKEY, isr80h_command_getkey);
+    isr80h_register_command(SYS_PUTCHAR, isr80h_command_putchar);
+    isr80h_register_command(SYS_MALLOC, isr80h_command_malloc);
+    isr80h_register_command(SYS_FREE, isr80h_command_free);
+    isr80h_register_command(SYS_EXEC, isr80h_command_exec);
+    isr80h_register_command(SYS_SYSTEM, isr80h_command_system);
+    isr80h_register_command(SYS_GET_ARGS, isr80h_command_get_args);
+    isr80h_register_command(SYS_EXIT, isr80h_command_exit);
+    isr80h_register_command(SYS_OPEN, isr80h_command_open);
+    isr80h_register_command(SYS_READ, isr80h_command_read);
+    isr80h_register_command(SYS_WRITE, isr80h_command_write);
+    isr80h_register_command(SYS_CLOSE, isr80h_command_close);
+    isr80h_register_command(SYS_SEEK, isr80h_command_seek);
+    isr80h_register_command(SYS_FSTAT, isr80h_command_fstat);
+    isr80h_register_command(SYS_STAT, isr80h_command_stat);
+    isr80h_register_command(SYS_READDIR, isr80h_command_readdir);
+    isr80h_register_command(SYS_MKDIR, isr80h_command_mkdir);
+    isr80h_register_command(SYS_UNLINK, isr80h_command_unlink);
+    isr80h_register_command(SYS_CHDIR, isr80h_command_chdir);
+    isr80h_register_command(SYS_GETCWD, isr80h_command_getcwd);
+    isr80h_register_command(SYS_CLEAR, isr80h_command_clear);
+    isr80h_register_command(SYS_SLEEP, isr80h_command_sleep);
+    isr80h_register_command(SYS_UPTIME, isr80h_command_uptime);
+    isr80h_register_command(SYS_MEMINFO, isr80h_command_meminfo);
+    isr80h_register_command(SYS_PROCINFO, isr80h_command_procinfo);
+    isr80h_register_command(SYS_KILL, isr80h_command_kill);
+    isr80h_register_command(SYS_GETPID, isr80h_command_getpid);
+    isr80h_register_command(SYS_POWEROFF, isr80h_command_poweroff);
+    isr80h_register_command(SYS_REBOOT, isr80h_command_reboot);
+
+    for (int i = 0; i < SYS_COUNT; i++)
+    {
+        if (!isr80h_commands[i])
+        {
+            panic("syscall %d sem tratador", i);
+        }
+    }
+}
+
+int isr80h_handle_command(int command, struct interrupt_frame* frame)
+{
+    if (command < 0 || command >= SYS_COUNT)
+    {
+        return -EINVARG;
+    }
+    return isr80h_commands[command](task_current());
+}
+
+void isr80h_block_and_restart(struct task* task, int wait_reason)
+{
+    task->registers.ip -= 2;   /* volta para a instrução `int 0x80` (CD 80) */
+    task_block(task, (enum task_wait)wait_reason, task->registers.eax);
+    task_run_next();
+}
+
+int isr80h_user_path(struct task* task, uint32_t user_ptr, char* out)
+{
+    char raw[PEACHOS_MAX_PATH];
+    int res = strncpy_from_user(task, raw, (const void*)user_ptr, sizeof(raw));
+    if (res < 0)
+    {
+        return res;
+    }
+    return path_normalize(task->process->cwd, raw, out, PEACHOS_MAX_PATH);
 }

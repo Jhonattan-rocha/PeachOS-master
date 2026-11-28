@@ -1,32 +1,7 @@
-#include "stdlib.h"
+#include "stdlib/stdlib.h"
 #include "peachos.h"
-
-char* itoa(int i)
-{
-    static char text[12];
-    int loc = 11;
-    text[11] = 0;
-    char neg = 1;
-    if (i >= 0)
-    {
-        neg = 0;
-        i = -i;
-    }
-
-    while(i)
-    {
-        text[--loc] = '0' - (i % 10);
-        i /= 10;
-    }
-
-    if (loc == 11)
-        text[--loc] = '0';
-    
-    if (neg)
-        text[--loc] = '-';
-
-    return &text[loc];
-}
+#include "lib/ctype.h"
+#include "lib/printf.h"
 
 void* malloc(size_t size)
 {
@@ -36,4 +11,36 @@ void* malloc(size_t size)
 void free(void* ptr)
 {
     peachos_free(ptr);
+}
+
+char* itoa(int i)
+{
+    static char text[12];
+    snprintf(text, sizeof(text), "%d", i);
+    return text;
+}
+
+int atoi(const char* str)
+{
+    while (pl_isspace((unsigned char)*str))
+    {
+        str++;
+    }
+    int sign = 1;
+    if (*str == '-' || *str == '+')
+    {
+        sign = *str == '-' ? -1 : 1;
+        str++;
+    }
+    int value = 0;
+    while (pl_isdigit((unsigned char)*str))
+    {
+        value = value * 10 + (*str++ - '0');
+    }
+    return sign * value;
+}
+
+int abs(int value)
+{
+    return value < 0 ? -value : value;
 }

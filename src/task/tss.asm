@@ -1,11 +1,9 @@
-section .asm
-
+; void tss_load(int tss_segment)
+[BITS 32]
+section .text
 global tss_load
 
 tss_load:
-    push ebp
-    mov ebp, esp
-    mov ax, [ebp+8] ; TSS Segment
+    mov ax, [esp+4]
     ltr ax
-    pop ebp
     ret

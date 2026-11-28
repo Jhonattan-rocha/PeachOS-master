@@ -1,157 +1,131 @@
-#include "classic.h"
-#include "keyboard.h"
-#include "io/io.h"
-#include "kernel.h"
+#include "keyboard/classic.h"
+#include "keyboard/keyboard.h"
+#include "drivers/pic.h"
 #include "idt/idt.h"
-#include "task/task.h"
-#include "string/string.h"
-
+#include "io/io.h"
+#include "lib/ctype.h"
 #include <stdint.h>
-#include <stddef.h>
+#include <stdbool.h>
 
-#define CLASSIC_KEYBOARD_CAPSLOCK 0x3A
-static bool is_shift_pressed = false;
+static bool shift_pressed = false;
+static bool ctrl_pressed = false;
+static bool extended = false;
 
-int classic_keyboard_init();
+static int classic_keyboard_init(void);
+static void classic_keyboard_handle_interrupt(struct interrupt_frame* frame);
 
-static uint8_t keyboard_scan_set_one[] = {
-    0x00, 0x1B, '1', '2', '3', '4', '5',
-    '6', '7', '8', '9', '0', '-', '=',
-    0x08, '\t', 'Q', 'W', 'E', 'R', 'T',
-    'Y', 'U', 'I', 'O', 'P', '[', ']',
-    0x0d, 0x00, 'A', 'S', 'D', 'F', 'G',
-    'H', 'J', 'K', 'L', ';', '\'', '`', 
-    0x00, '\\', 'Z', 'X', 'C', 'V', 'B',
-    'N', 'M', ',', '.', '/', 0x00, '*',
-    0x00, 0x20, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, '7', '8', '9', '-', '4', '5',
-    '6', '+', '1', '2', '3', '0', '.'
+/* Scancodes 0x00–0x53 (conjunto 1, layout americano). Enter vira '\n'. */
+static const uint8_t scan_set_one[] = {
+    0x00, 0x1B, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=',
+    '\b', '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']',
+    '\n', 0x00, 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`',
+    0x00, '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0x00, '*',
+    0x00, ' ', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, '7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3',
+    '0', '.'
 };
 
-static uint8_t keyboard_scan_set_one_with_shift[] = {
-    0x00, 0x1B, '!', '@', '#', '$', '%',
-    '^', '&', '*', '(', ')', '_', '+',
-    0x08, '\t', 'Q', 'W', 'E', 'R', 'T',
-    'Y', 'U', 'I', 'O', 'P', '{', '}',
-    0x0d, 0x00, 'A', 'S', 'D', 'F', 'G',
-    'H', 'J', 'K', 'L', ':', '"', '~', 
-    0x00, '|', 'Z', 'X', 'C', 'V', 'B',
-    'N', 'M', '<', '>', '?', 0x00, '*',
-    0x00, 0x20, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, '7', '8', '9', '-', '4', '5',
-    '6', '+', '1', '2', '3', '0', '.'
+static const uint8_t scan_set_one_shift[] = {
+    0x00, 0x1B, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+',
+    '\b', '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}',
+    '\n', 0x00, 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~',
+    0x00, '|', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0x00, '*',
+    0x00, ' ', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, '7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3',
+    '0', '.'
 };
 
-struct keyboard classic_keyboard = {
-    .name = {"Classic"},
-    .init = classic_keyboard_init
+static struct keyboard classic_keyboard = {
+    .name = { "Classic" },
+    .init = classic_keyboard_init,
 };
 
-
-void classic_keyboard_handle_interrupt();
-
-int classic_keyboard_init()
+static int classic_keyboard_init(void)
 {
-    idt_register_interrupt_callback(ISR_KEYBOARD_INTERRUPT, classic_keyboard_handle_interrupt);
-
+    idt_register_interrupt_callback(PIC_IRQ_BASE + IRQ_KEYBOARD, classic_keyboard_handle_interrupt);
     keyboard_set_capslock(&classic_keyboard, KEYBOARD_CAPS_LOCK_OFF);
-
     outb(PS2_PORT, PS2_COMMAND_ENABLE_FIRST_PORT);
+    pic_unmask(IRQ_KEYBOARD);
     return 0;
 }
 
-uint8_t classic_keyboard_scancode_to_char(uint8_t scancode)
+static char scancode_to_char(uint8_t scancode)
 {
-    size_t size_of_keyboard_set_one = sizeof(keyboard_scan_set_one) / sizeof(uint8_t);
-    if (scancode >= size_of_keyboard_set_one)
+    if (scancode >= sizeof(scan_set_one))
     {
         return 0;
     }
 
-    char c = is_shift_pressed
-        ? keyboard_scan_set_one_with_shift[scancode]
-        : keyboard_scan_set_one[scancode];
-    
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+    char c = (char)(shift_pressed ? scan_set_one_shift[scancode] : scan_set_one[scancode]);
+
+    /* Caps Lock inverte só as letras (com Shift junto, volta a minúscula). */
+    if (keyboard_get_capslock(&classic_keyboard) == KEYBOARD_CAPS_LOCK_ON && pl_isalpha(c))
     {
-        c += 32;
+        c = (char)(pl_isupper(c) ? pl_tolower(c) : pl_toupper(c));
     }
 
-    // Verifica o estado do Caps Lock
-    if (keyboard_get_capslock(&classic_keyboard) == KEYBOARD_CAPS_LOCK_ON)
+    /* Ctrl+letra → código de controle (Ctrl+C = 0x03, Ctrl+D = 0x04...). */
+    if (ctrl_pressed && pl_isalpha(c))
     {
-        if (c >= 'a' && c <= 'z') // Minúscula para maiúscula
-        {
-            c -= 32;
-        }
-        else if (c >= 'A' && c <= 'Z') // Maiúscula para minúscula
-        {
-            c += 32;
-        }
+        c = (char)(pl_tolower(c) & 0x1F);
     }
-
-    // Aplica o Shift invertendo novamente se necessário
-    if (is_shift_pressed)
-    {
-        if (c >= 'a' && c <= 'z') // Minúscula para maiúscula
-        {
-            c -= 32;
-        }
-        else if (c >= 'A' && c <= 'Z') // Maiúscula para minúscula
-        {
-            c += 32;
-        }
-    }
-
     return c;
 }
 
-void classic_keyboard_handle_interrupt()
+/*
+ * Uma leitura da porta 0x60 por interrupção. O original lia duas vezes
+ * "para limpar a fila" e perdia o segundo scancode quando havia dois (K01).
+ */
+static void classic_keyboard_handle_interrupt(struct interrupt_frame* frame)
 {
-    kernel_page();
     uint8_t scancode = insb(KEYBOARD_INPUT_PORT);
-    insb(KEYBOARD_INPUT_PORT); // Lê novamente para limpar a fila
 
-    // Verifica se o scancode é de Shift
-    if ((scancode & 0x7F) == CLASSIC_KEYBOARD_LEFT_SHIFT || 
-        (scancode & 0x7F) == CLASSIC_KEYBOARD_RIGHT_SHIFT)
+    if (scancode == CLASSIC_KEYBOARD_EXTENDED)
     {
-        is_shift_pressed = !(scancode & CLASSIC_KEYBOARD_KEY_RELEASED);
-        return;
-    }
-    
-    // Ignora teclas liberadas
-    if (scancode & CLASSIC_KEYBOARD_KEY_RELEASED)
-    {
+        extended = true;
         return;
     }
 
-    // Verifica o Caps Lock
-    if (scancode == CLASSIC_KEYBOARD_CAPSLOCK)
+    bool released = scancode & CLASSIC_KEYBOARD_KEY_RELEASED;
+    uint8_t code = scancode & 0x7F;
+    bool was_extended = extended;
+    extended = false;
+
+    if (code == CLASSIC_KEYBOARD_LEFT_SHIFT || code == CLASSIC_KEYBOARD_RIGHT_SHIFT)
     {
-        KEYBOARD_CAPS_LOCK_STATE old_state = keyboard_get_capslock(&classic_keyboard);
-        keyboard_set_capslock(&classic_keyboard, old_state == KEYBOARD_CAPS_LOCK_ON
-            ? KEYBOARD_CAPS_LOCK_OFF 
-            : KEYBOARD_CAPS_LOCK_ON);
+        shift_pressed = !released;
+        return;
+    }
+    if (code == CLASSIC_KEYBOARD_CTRL)   /* esquerdo ou direito (0xE0 0x1D) */
+    {
+        ctrl_pressed = !released;
+        return;
+    }
+    if (released)
+    {
+        return;
+    }
+    if (code == CLASSIC_KEYBOARD_CAPSLOCK)
+    {
+        KEYBOARD_CAPS_LOCK_STATE old = keyboard_get_capslock(&classic_keyboard);
+        keyboard_set_capslock(&classic_keyboard,
+                              old == KEYBOARD_CAPS_LOCK_ON ? KEYBOARD_CAPS_LOCK_OFF : KEYBOARD_CAPS_LOCK_ON);
+        return;
+    }
+    if (was_extended)
+    {
+        /* Setas e afins ainda não têm uso; Enter do teclado numérico sim. */
+        if (code == 0x1C)
+        {
+            keyboard_push('\n');
+        }
         return;
     }
 
-    // Converte o scancode para caractere
-    uint8_t c = classic_keyboard_scancode_to_char(scancode);
-
-    // Adiciona o caractere ao buffer, se válido
-    if (c != 0)
-    {
-        keyboard_push(c);
-    }
-
-    task_page();
+    keyboard_push(scancode_to_char(code));
 }
 
-
-struct keyboard* classic_init()
+struct keyboard* classic_init(void)
 {
     return &classic_keyboard;
 }

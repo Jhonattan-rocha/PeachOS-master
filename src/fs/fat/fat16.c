@@ -1,46 +1,58 @@
-#include "fat16.h"
-#include "string/string.h"
+#include "fs/fat/fat16.h"
 #include "disk/disk.h"
-#include "disk/streamer.h"
+#include "drivers/rtc.h"
 #include "memory/heap/kheap.h"
-#include "memory/memory.h"
-#include "status.h"
 #include "kernel.h"
+#include "status.h"
+#include "config.h"
+#include "lib/string.h"
+#include "lib/ctype.h"
+#include <stdbool.h>
 #include <stdint.h>
 
-#define PEACHOS_FAT16_SIGNATURE 0x29
-#define PEACHOS_FAT16_FAT_ENTRY_SIZE 0x02
-#define PEACHOS_FAT16_BAD_SECTOR 0xFF7
-#define PEACHOS_FAT16_UNUSED 0x00
+/*
+ * Reescrito do zero na revitalização. Princípios:
+ *
+ * 1. Dono explícito. Cada arquivo aberto é uma `struct fat_file` alocada
+ *    pelo open e liberada pelo close. Nada devolve ponteiro para dentro do
+ *    estado global (o original devolvia &fat_private->root_directory e o
+ *    mkdir liberava, destruindo o fat_private — bug F01).
+ * 2. Um diretório é identificado pelo primeiro cluster; 0 significa raiz.
+ *    As entradas são lidas sob demanda (o cache de setores do disco torna
+ *    isso barato), então não existe cópia em memória para ficar desatualizada.
+ * 3. Toda escrita na FAT vai para TODAS as cópias.
+ */
 
-typedef unsigned int FAT_ITEM_TYPE;
-#define FAT_ITEM_TYPE_DIRECTORY 0
-#define FAT_ITEM_TYPE_FILE 1
+#define SECTOR_SIZE PEACHOS_SECTOR_SIZE
 
-// Fat directory entry attributes bitmask
-#define FAT_FILE_READ_ONLY 0x01
-#define FAT_FILE_HIDDEN 0x02
-#define FAT_FILE_SYSTEM 0x04
-#define FAT_FILE_VOLUME_LABEL 0x08
-#define FAT_FILE_SUBDIRECTORY 0x10
-#define FAT_FILE_ARCHIVED 0x20
-#define FAT_FILE_DEVICE 0x40
-#define FAT_FILE_RESERVED 0x80
+#define FAT_ENTRY_FREE     0x0000
+#define FAT_ENTRY_BAD      0xFFF7
+#define FAT_ENTRY_EOC_MIN  0xFFF8
+#define FAT_ENTRY_EOC      0xFFFF
 
-struct fat_header_extended
+#define FAT_ATTR_READ_ONLY 0x01
+#define FAT_ATTR_HIDDEN    0x02
+#define FAT_ATTR_SYSTEM    0x04
+#define FAT_ATTR_VOLUME_ID 0x08
+#define FAT_ATTR_DIRECTORY 0x10
+#define FAT_ATTR_ARCHIVE   0x20
+#define FAT_ATTR_LFN       0x0F   /* entrada de nome longo (VFAT) */
+
+#define DIRENT_END         0x00   /* esta e as seguintes estão livres */
+#define DIRENT_DELETED     0xE5
+#define DIRENT_KANJI_E5    0x05   /* nome que começa com o byte 0xE5 */
+
+/* Byte "reservado" usado pelo Windows NT/Linux para nomes em minúsculas
+ * sem precisar de entrada de nome longo. */
+#define NT_LOWER_BASE      0x08
+#define NT_LOWER_EXT       0x10
+
+#define ROOT_CLUSTER       0      /* identificador da raiz */
+
+struct fat_bpb
 {
-    uint8_t drive_number;
-    uint8_t win_nt_bit;
-    uint8_t signature;
-    uint32_t volume_id;
-    uint8_t volume_id_string[11];
-    uint8_t system_id_string[8];
-} __attribute__((packed));
-
-struct fat_header
-{
-    uint8_t short_jmp_ins[3];
-    uint8_t oem_identifier[8];
+    uint8_t jmp[3];
+    uint8_t oem[8];
     uint16_t bytes_per_sector;
     uint8_t sectors_per_cluster;
     uint16_t reserved_sectors;
@@ -51,1086 +63,1305 @@ struct fat_header
     uint16_t sectors_per_fat;
     uint16_t sectors_per_track;
     uint16_t number_of_heads;
-    uint32_t hidden_setors;
+    uint32_t hidden_sectors;
     uint32_t sectors_big;
+    /* BPB estendido (DOS 4.0) */
+    uint8_t drive_number;
+    uint8_t win_nt_bit;
+    uint8_t signature;
+    uint32_t volume_id;
+    uint8_t volume_label[11];
+    uint8_t system_id[8];
 } __attribute__((packed));
 
-struct fat_h
+struct fat_dirent
 {
-    struct fat_header primary_header;
-    union fat_h_e {
-        struct fat_header_extended extended_header;
-    } shared;
-};
-
-struct fat_directory_item
-{
-    uint8_t filename[8];
-    uint8_t ext[3];
-    uint8_t attribute;
-    uint8_t reserved;
-    uint8_t creation_time_tenths_of_a_sec;
-    uint16_t creation_time;
-    uint16_t creation_date;
-    uint16_t last_access;
-    uint16_t high_16_bits_first_cluster;
-    uint16_t last_mod_time;
-    uint16_t last_mod_date;
-    uint16_t low_16_bits_first_cluster;
-    uint32_t filesize;
+    uint8_t name[11];             /* 8 + 3, maiúsculo, completado com espaços */
+    uint8_t attr;
+    uint8_t nt_flags;
+    uint8_t ctime_tenth;
+    uint16_t ctime;
+    uint16_t cdate;
+    uint16_t adate;
+    uint16_t cluster_high;        /* sempre 0 no FAT16 */
+    uint16_t mtime;
+    uint16_t mdate;
+    uint16_t cluster_low;
+    uint32_t size;
 } __attribute__((packed));
 
-struct fat_directory
-{
-    struct fat_directory_item *item;
-    int total;
-    int sector_pos;
-    int ending_sector_pos;
-};
+_Static_assert(sizeof(struct fat_dirent) == 32, "entrada de diretório FAT tem 32 bytes");
+_Static_assert(sizeof(struct fat_bpb) == 62, "BPB FAT16 tem 62 bytes");
 
-struct fat_item
-{
-    union {
-        struct fat_directory_item *item;
-        struct fat_directory *directory;
-    };
-
-    FAT_ITEM_TYPE type;
-};
-
-struct fat_file_descriptor
-{
-    struct fat_item *item;
-    uint32_t pos;
-};
-
+/* Estado do volume, guardado em disk->fs_private. */
 struct fat_private
 {
-    struct fat_h header;
-    struct fat_directory root_directory;
-
-    // Used to stream data clusters
-    struct disk_stream *cluster_read_stream;
-    // Used to stream the file allocation table
-    struct disk_stream *fat_read_stream;
-
-    // Used in situations where we stream the directory
-    struct disk_stream *directory_stream;
+    struct disk* disk;
+    struct fat_bpb bpb;
+    uint32_t fat_start;            /* primeiro setor da FAT #1            */
+    uint32_t fat_sectors;          /* setores de cada FAT                 */
+    uint32_t fat_copies;
+    uint32_t root_start;           /* primeiro setor do diretório raiz    */
+    uint32_t root_entries;
+    uint32_t data_start;           /* primeiro setor do cluster 2         */
+    uint32_t sectors_per_cluster;
+    uint32_t cluster_bytes;
+    uint32_t cluster_count;        /* clusters válidos: 2 .. cluster_count+1 */
+    uint32_t free_hint;            /* onde começar a procurar cluster livre */
 };
 
-int fat16_resolve(struct disk *disk);
-void *fat16_open(struct disk *disk, struct path_part *path, FILE_MODE mode);
-int fat16_read(struct disk *disk, void *descriptor, uint32_t size, uint32_t nmemb, char *out_ptr);
-int fat16_seek(void *private, uint32_t offset, FILE_SEEK_MODE seek_mode);
-int fat16_stat(struct disk* disk, void* private, struct file_stat* stat);
-int fat16_close(void* private);
+/* Um arquivo ou diretório aberto. */
+struct fat_file
+{
+    struct fat_private* fat;
+    FILE_MODE mode;
+    bool is_dir;
+    uint32_t first_cluster;
+    uint32_t size;
+    uint32_t pos;
+    uint8_t attr;
+    uint16_t mdate;
+    uint16_t mtime;
 
-struct filesystem fat16_fs =
+    /* Onde está a entrada deste arquivo (para atualizar tamanho/cluster). */
+    bool has_entry;
+    uint32_t entry_dir;
+    uint32_t entry_index;
+
+    /* Cache da última posição: leitura sequencial não refaz a cadeia toda. */
+    uint32_t cursor_index;         /* índice do cluster na cadeia */
+    uint32_t cursor_cluster;       /* 0 = cache vazio             */
+
+    uint32_t dir_index;            /* próxima entrada do readdir  */
+};
+
+/* Um item resolvido a partir de um caminho. */
+struct fat_node
+{
+    struct fat_dirent entry;
+    bool is_root;
+    uint32_t parent;               /* diretório que contém a entrada */
+    uint32_t index;                /* posição da entrada nele        */
+};
+
+/* ===========================================================================
+ * E/S em bytes e acesso à FAT
+ * ======================================================================== */
+
+static int fat_io(struct fat_private* fat, uint32_t pos, void* buf, uint32_t n, bool write)
+{
+    uint8_t sector[SECTOR_SIZE];
+    uint8_t* p = buf;
+
+    while (n > 0)
     {
-        .resolve = fat16_resolve,
-        .open = fat16_open,
-        .read = fat16_read,
-        .seek = fat16_seek,
-        .stat = fat16_stat,
-        .close = fat16_close
-    };
+        uint32_t lba = pos / SECTOR_SIZE;
+        uint32_t off = pos % SECTOR_SIZE;
+        uint32_t chunk = SECTOR_SIZE - off;
+        if (chunk > n)
+        {
+            chunk = n;
+        }
 
-struct filesystem *fat16_init()
-{
-    strcpy(fat16_fs.name, "FAT16");
-    return &fat16_fs;
-}
+        int res;
+        if (!write && off == 0 && n >= SECTOR_SIZE)
+        {
+            /* Atalho: setores inteiros vão direto para o buffer de destino. */
+            uint32_t whole = n / SECTOR_SIZE;
+            res = disk_read_block(fat->disk, lba, whole, p);
+            chunk = whole * SECTOR_SIZE;
+        }
+        else if (write && off == 0 && chunk == SECTOR_SIZE)
+        {
+            res = disk_write_block(fat->disk, lba, 1, p);
+        }
+        else
+        {
+            res = disk_read_block(fat->disk, lba, 1, sector);
+            if (res == PEACHOS_ALL_OK)
+            {
+                if (write)
+                {
+                    memcpy(sector + off, p, chunk);
+                    res = disk_write_block(fat->disk, lba, 1, sector);
+                }
+                else
+                {
+                    memcpy(p, sector + off, chunk);
+                }
+            }
+        }
 
-static void fat16_init_private(struct disk *disk, struct fat_private *private)
-{
-    memset(private, 0, sizeof(struct fat_private));
-private
-    ->cluster_read_stream = diskstreamer_new(disk->id);
-private
-    ->fat_read_stream = diskstreamer_new(disk->id);
-private
-    ->directory_stream = diskstreamer_new(disk->id);
-}
-
-int fat16_sector_to_absolute(struct disk *disk, int sector)
-{
-    return sector * disk->sector_size;
-}
-
-int fat16_get_total_items_for_directory(struct disk *disk, uint32_t directory_start_sector)
-{
-    struct fat_directory_item item;
-    struct fat_directory_item empty_item;
-    memset(&empty_item, 0, sizeof(empty_item));
-
-    struct fat_private *fat_private = disk->fs_private;
-
-    int res = 0;
-    int i = 0;
-    int directory_start_pos = directory_start_sector * disk->sector_size;
-    struct disk_stream *stream = fat_private->directory_stream;
-    if (diskstreamer_seek(stream, directory_start_pos) != PEACHOS_ALL_OK)
-    {
-        res = -EIO;
-        goto out;
+        if (res < 0)
+        {
+            return res;
+        }
+        p += chunk;
+        pos += chunk;
+        n -= chunk;
     }
+    return PEACHOS_ALL_OK;
+}
 
-    while (1)
+static inline uint32_t fat_cluster_to_sector(struct fat_private* fat, uint32_t cluster)
+{
+    return fat->data_start + (cluster - 2) * fat->sectors_per_cluster;
+}
+
+static inline bool fat_cluster_valid(struct fat_private* fat, uint32_t cluster)
+{
+    return cluster >= 2 && cluster < fat->cluster_count + 2;
+}
+
+static inline bool fat_is_eoc(uint32_t value)
+{
+    return value >= FAT_ENTRY_EOC_MIN;
+}
+
+static int fat_get_entry(struct fat_private* fat, uint32_t cluster, uint32_t* value)
+{
+    uint16_t raw;
+    int res = fat_io(fat, fat->fat_start * SECTOR_SIZE + cluster * 2, &raw, sizeof(raw), false);
+    *value = raw;
+    return res;
+}
+
+static int fat_set_entry(struct fat_private* fat, uint32_t cluster, uint16_t value)
+{
+    for (uint32_t copy = 0; copy < fat->fat_copies; copy++)
     {
-        if (diskstreamer_read(stream, &item, sizeof(item)) != PEACHOS_ALL_OK)
+        uint32_t pos = (fat->fat_start + copy * fat->fat_sectors) * SECTOR_SIZE + cluster * 2;
+        int res = fat_io(fat, pos, &value, sizeof(value), true);
+        if (res < 0)
         {
-            res = -EIO;
-            goto out;
+            return res;
         }
+    }
+    return PEACHOS_ALL_OK;
+}
 
-        if (item.filename[0] == 0x00)
+/* Próximo cluster da cadeia: 0 = fim, negativo = cadeia corrompida. */
+static int fat_next_cluster(struct fat_private* fat, uint32_t cluster, uint32_t* next)
+{
+    uint32_t value;
+    int res = fat_get_entry(fat, cluster, &value);
+    if (res < 0)
+    {
+        return res;
+    }
+    if (fat_is_eoc(value))
+    {
+        *next = 0;
+        return PEACHOS_ALL_OK;
+    }
+    if (!fat_cluster_valid(fat, value))
+    {
+        return -EIO;   /* livre, defeituoso ou fora do volume no meio de uma cadeia */
+    }
+    *next = value;
+    return PEACHOS_ALL_OK;
+}
+
+static int fat_zero_cluster(struct fat_private* fat, uint32_t cluster)
+{
+    static const uint8_t zeros[SECTOR_SIZE];
+    uint32_t sector = fat_cluster_to_sector(fat, cluster);
+    for (uint32_t i = 0; i < fat->sectors_per_cluster; i++)
+    {
+        int res = disk_write_block(fat->disk, sector + i, 1, zeros);
+        if (res < 0)
         {
-            // We are done
-            break;
+            return res;
         }
+    }
+    return PEACHOS_ALL_OK;
+}
 
-        // Is the item unused
-        if (item.filename[0] == 0xE5)
+/*
+ * Aloca um cluster livre, marca como fim de cadeia e (se `prev` != 0) o
+ * encadeia depois de `prev`. O cluster novo é zerado — essencial para
+ * diretórios (o original deixava lixo de arquivos antigos; F08).
+ */
+static int fat_alloc_cluster(struct fat_private* fat, uint32_t prev, uint32_t* out)
+{
+    for (uint32_t tried = 0; tried < fat->cluster_count; tried++)
+    {
+        uint32_t cluster = fat->free_hint;
+        fat->free_hint = fat_cluster_valid(fat, cluster + 1) ? cluster + 1 : 2;
+
+        uint32_t value;
+        int res = fat_get_entry(fat, cluster, &value);
+        if (res < 0)
+        {
+            return res;
+        }
+        if (value != FAT_ENTRY_FREE)
         {
             continue;
         }
 
-        i++;
-    }
-
-    res = i;
-
-out:
-    return res;
-}
-
-int fat16_get_root_directory(struct disk *disk, struct fat_private *fat_private, struct fat_directory *directory)
-{
-    int res = 0;
-    struct fat_directory_item *dir = 0x00;
-    struct fat_header *primary_header = &fat_private->header.primary_header;
-    int root_dir_sector_pos = (primary_header->fat_copies * primary_header->sectors_per_fat) + primary_header->reserved_sectors;
-    int root_dir_entries = fat_private->header.primary_header.root_dir_entries;
-    int root_dir_size = (root_dir_entries * sizeof(struct fat_directory_item));
-    int total_sectors = root_dir_size / disk->sector_size;
-    if (root_dir_size % disk->sector_size)
-    {
-        total_sectors += 1;
-    }
-
-    int total_items = fat16_get_total_items_for_directory(disk, root_dir_sector_pos);
-
-    dir = kzalloc(root_dir_size);
-    if (!dir)
-    {
-        res = -ENOMEM;
-        goto err_out;
-    }
-
-    struct disk_stream *stream = fat_private->directory_stream;
-    if (diskstreamer_seek(stream, fat16_sector_to_absolute(disk, root_dir_sector_pos)) != PEACHOS_ALL_OK)
-    {
-        res = -EIO;
-        goto err_out;
-    }
-
-    if (diskstreamer_read(stream, dir, root_dir_size) != PEACHOS_ALL_OK)
-    {
-        res = -EIO;
-        goto err_out;
-    }
-
-    directory->item = dir;
-    directory->total = total_items;
-    directory->sector_pos = root_dir_sector_pos;
-    directory->ending_sector_pos = root_dir_sector_pos + total_sectors;
-out:
-    return res;
-
-err_out:
-    if (dir)
-    {
-        kfree(dir);
-    }
-
-    return res;
-}
-int fat16_resolve(struct disk *disk)
-{
-    int res = 0;
-    struct fat_private *fat_private = kzalloc(sizeof(struct fat_private));
-    fat16_init_private(disk, fat_private);
-
-    disk->fs_private = fat_private;
-    disk->filesystem = &fat16_fs;
-
-    struct disk_stream *stream = diskstreamer_new(disk->id);
-    if (!stream)
-    {
-        res = -ENOMEM;
-        goto out;
-    }
-
-    if (diskstreamer_read(stream, &fat_private->header, sizeof(fat_private->header)) != PEACHOS_ALL_OK)
-    {
-        res = -EIO;
-        goto out;
-    }
-
-    if (fat_private->header.shared.extended_header.signature != 0x29)
-    {
-        res = -EFSNOTUS;
-        goto out;
-    }
-
-    if (fat16_get_root_directory(disk, fat_private, &fat_private->root_directory) != PEACHOS_ALL_OK)
-    {
-        res = -EIO;
-        goto out;
-    }
-
-out:
-    if (stream)
-    {
-        diskstreamer_close(stream);
-    }
-
-    if (res < 0)
-    {
-        kfree(fat_private);
-        disk->fs_private = 0;
-    }
-    return res;
-}
-
-void fat16_to_proper_string(char **out, const char *in, size_t size)
-{
-    int i = 0;
-    while (*in != 0x00 && *in != 0x20)
-    {
-        **out = *in;
-        *out += 1;
-        in += 1;
-        // We cant process anymore since we have exceeded the input buffer size
-        if (i >= size-1)
+        res = fat_set_entry(fat, cluster, FAT_ENTRY_EOC);
+        if (res == PEACHOS_ALL_OK)
         {
-            break;
+            res = fat_zero_cluster(fat, cluster);
         }
-        i++;
+        if (res == PEACHOS_ALL_OK && prev)
+        {
+            res = fat_set_entry(fat, prev, (uint16_t)cluster);
+        }
+        if (res < 0)
+        {
+            return res;
+        }
+        *out = cluster;
+        return PEACHOS_ALL_OK;
     }
-
-    **out = 0x00;
+    return -ENOSPC;
 }
 
-void fat16_get_full_relative_filename(struct fat_directory_item *item, char *out, int max_len)
+static int fat_free_chain(struct fat_private* fat, uint32_t cluster)
 {
-    memset(out, 0x00, max_len);
-    char *out_tmp = out;
-    fat16_to_proper_string(&out_tmp, (const char *)item->filename, sizeof(item->filename));
-    if (item->ext[0] != 0x00 && item->ext[0] != 0x20)
+    for (uint32_t steps = 0; cluster && steps <= fat->cluster_count; steps++)
     {
-        *out_tmp++ = '.';
-        fat16_to_proper_string(&out_tmp, (const char *)item->ext, sizeof(item->ext));
+        if (!fat_cluster_valid(fat, cluster))
+        {
+            return -EIO;
+        }
+        uint32_t next;
+        int res = fat_next_cluster(fat, cluster, &next);
+        if (res < 0)
+        {
+            return res;
+        }
+        res = fat_set_entry(fat, cluster, FAT_ENTRY_FREE);
+        if (res < 0)
+        {
+            return res;
+        }
+        cluster = next;
     }
-}
-
-struct fat_directory_item *fat16_clone_directory_item(struct fat_directory_item *item, int size)
-{
-    struct fat_directory_item *item_copy = 0;
-    if (size < sizeof(struct fat_directory_item))
-    {
-        return 0;
-    }
-
-    item_copy = kzalloc(size);
-    if (!item_copy)
-    {
-        return 0;
-    }
-
-    memcpy(item_copy, item, size);
-    return item_copy;
-}
-
-static uint32_t fat16_get_first_cluster(struct fat_directory_item *item)
-{
-    return (item->high_16_bits_first_cluster << 16) | item->low_16_bits_first_cluster;
-};
-
-static int fat16_cluster_to_sector(struct fat_private *private, int cluster)
-{
-    return private->root_directory.ending_sector_pos + ((cluster - 2) * private->header.primary_header.sectors_per_cluster);
-}
-
-static uint32_t fat16_get_first_fat_sector(struct fat_private *private)
-{
-    return private->header.primary_header.reserved_sectors;
-}
-
-static int fat16_get_fat_entry(struct disk *disk, int cluster)
-{
-    int res = -1;
-    struct fat_private *private = disk->fs_private;
-    struct disk_stream *stream = private->fat_read_stream;
-    if (!stream)
-    {
-        goto out;
-    }
-
-    uint32_t fat_table_position = fat16_get_first_fat_sector(private) * disk->sector_size;
-    res = diskstreamer_seek(stream, fat_table_position + (cluster * PEACHOS_FAT16_FAT_ENTRY_SIZE));
-    if (res < 0)
-    {
-        goto out;
-    }
-
-    uint16_t result = 0;
-    res = diskstreamer_read(stream, &result, sizeof(result));
-    if (res < 0)
-    {
-        goto out;
-    }
-
-    res = result;
-out:
-    return res;
-}
-
-int fat16_set_fat_entry(struct disk* disk, int cluster, uint16_t value)
-{
-    print("iniciando processo de escrita \n");
-    struct fat_private* private = disk->fs_private;
-    struct disk_stream* stream = private->fat_read_stream;
-
-    print("buscando o primeiro setor \n");
-    int fat_start = fat16_get_first_fat_sector(private) * disk->sector_size;
-    int pos = fat_start + (cluster * PEACHOS_FAT16_FAT_ENTRY_SIZE);
-
-    print("levando o ponteiro ata ele \n");
-    int res = diskstreamer_seek(stream, pos);
-    if (res != PEACHOS_ALL_OK)
-    {
-        return -EIO;
-    }
-
-    print("Escrvendo no setor \n");
-    res = diskstreamer_write(stream, &value, sizeof(value)); // Você pode ter que criar essa função se não tiver
-    if (res != PEACHOS_ALL_OK)
-    {
-        return -EIO;
-    }
-    print("Processo realizado com sucesso \n");
-
     return PEACHOS_ALL_OK;
 }
 
-int fat16_allocate_free_cluster(struct disk* disk)
+/* ===========================================================================
+ * Nomes 8.3
+ * ======================================================================== */
+
+static bool fat_valid_name_char(char c)
 {
-    print("iniciando alucacao do cluster: \n");
-    int res = 0;
-    struct fat_private* private = disk->fs_private;
-    struct disk_stream* stream = private->fat_read_stream;
-    int fat_start = fat16_get_first_fat_sector(private) * disk->sector_size;
-    int total_entries = (private->header.primary_header.sectors_per_fat * disk->sector_size) / PEACHOS_FAT16_FAT_ENTRY_SIZE;
+    return pl_isalnum((unsigned char)c) || (c && strchr("!#$%&'()-@^_`{}~", c));
+}
 
-    for (int i = 2; i < total_entries; i++) // Começa do cluster 2 (0 e 1 são reservados)
+/*
+ * "hello.txt" → "HELLO   TXT" + flags de minúsculas.
+ * Só aceita nomes que cabem em 8.3 (sem nomes longos/VFAT).
+ */
+static int fat_name_from_string(const char* str, uint8_t out[11], uint8_t* nt_flags)
+{
+    const char* dot = strrchr(str, '.');
+    size_t base_len = dot ? (size_t)(dot - str) : strlen(str);
+    size_t ext_len = dot ? strlen(dot + 1) : 0;
+
+    if (base_len == 0 || base_len > 8 || ext_len > 3 || (dot && ext_len == 0))
     {
-        res = diskstreamer_seek(stream, fat_start + (i * PEACHOS_FAT16_FAT_ENTRY_SIZE));
-        // mover a leitura a 1 ponto desejado, sem precisar ler os dados para chegar lá
-        if (res != PEACHOS_ALL_OK)
+        return -EBADPATH;
+    }
+
+    memset(out, ' ', 11);
+    *nt_flags = 0;
+
+    bool base_upper = false, base_lower = false, ext_upper = false, ext_lower = false;
+    for (size_t i = 0; i < base_len; i++)
+    {
+        char c = str[i];
+        if (!fat_valid_name_char(c))
+        {
+            return -EBADPATH;
+        }
+        base_upper |= pl_isupper((unsigned char)c);
+        base_lower |= pl_islower((unsigned char)c);
+        out[i] = (uint8_t)pl_toupper((unsigned char)c);
+    }
+    for (size_t i = 0; i < ext_len; i++)
+    {
+        char c = dot[1 + i];
+        if (!fat_valid_name_char(c))
+        {
+            return -EBADPATH;
+        }
+        ext_upper |= pl_isupper((unsigned char)c);
+        ext_lower |= pl_islower((unsigned char)c);
+        out[8 + i] = (uint8_t)pl_toupper((unsigned char)c);
+    }
+
+    /* Tudo minúsculo → guarda maiúsculo + flag, e o Linux/Windows mostram
+     * em minúsculas. Maiúsculas e minúsculas misturadas não cabem em 8.3
+     * sem nome longo: fica tudo maiúsculo. */
+    if (base_lower && !base_upper)
+    {
+        *nt_flags |= NT_LOWER_BASE;
+    }
+    if (ext_lower && !ext_upper)
+    {
+        *nt_flags |= NT_LOWER_EXT;
+    }
+    return PEACHOS_ALL_OK;
+}
+
+static void fat_name_to_string(const struct fat_dirent* e, char* out)
+{
+    size_t n = 0;
+    for (int i = 0; i < 8 && e->name[i] != ' '; i++)
+    {
+        uint8_t c = (i == 0 && e->name[0] == DIRENT_KANJI_E5) ? 0xE5 : e->name[i];
+        out[n++] = (char)((e->nt_flags & NT_LOWER_BASE) ? pl_tolower(c) : c);
+    }
+    if (e->name[8] != ' ')
+    {
+        out[n++] = '.';
+        for (int i = 8; i < 11 && e->name[i] != ' '; i++)
+        {
+            out[n++] = (char)((e->nt_flags & NT_LOWER_EXT) ? pl_tolower(e->name[i]) : e->name[i]);
+        }
+    }
+    out[n] = '\0';
+}
+
+static inline uint32_t fat_entry_cluster(const struct fat_dirent* e)
+{
+    return ((uint32_t)e->cluster_high << 16) | e->cluster_low;
+}
+
+static void fat_stamp(struct fat_dirent* e, bool created)
+{
+    struct rtc_time now;
+    rtc_read(&now);
+    uint16_t date, time;
+    rtc_to_fat(&now, &date, &time);
+    e->mdate = date;
+    e->mtime = time;
+    e->adate = date;
+    if (created)
+    {
+        e->cdate = date;
+        e->ctime = time;
+    }
+}
+
+/* ===========================================================================
+ * Diretórios
+ * ======================================================================== */
+
+/* Posição em bytes da entrada `index` do diretório; -ENOENT além do fim. */
+static int fat_dir_entry_pos(struct fat_private* fat, uint32_t dir, uint32_t index, uint32_t* pos)
+{
+    if (dir == ROOT_CLUSTER)
+    {
+        if (index >= fat->root_entries)
+        {
+            return -ENOENT;
+        }
+        *pos = fat->root_start * SECTOR_SIZE + index * sizeof(struct fat_dirent);
+        return PEACHOS_ALL_OK;
+    }
+
+    uint32_t per_cluster = fat->cluster_bytes / sizeof(struct fat_dirent);
+    uint32_t cluster = dir;
+    for (uint32_t i = 0; i < index / per_cluster; i++)
+    {
+        int res = fat_next_cluster(fat, cluster, &cluster);
+        if (res < 0)
+        {
+            return res;
+        }
+        if (!cluster)
+        {
+            return -ENOENT;
+        }
+    }
+    *pos = fat_cluster_to_sector(fat, cluster) * SECTOR_SIZE +
+           (index % per_cluster) * sizeof(struct fat_dirent);
+    return PEACHOS_ALL_OK;
+}
+
+static int fat_dir_read(struct fat_private* fat, uint32_t dir, uint32_t index, struct fat_dirent* out)
+{
+    uint32_t pos;
+    int res = fat_dir_entry_pos(fat, dir, index, &pos);
+    return res < 0 ? res : fat_io(fat, pos, out, sizeof(*out), false);
+}
+
+static int fat_dir_write(struct fat_private* fat, uint32_t dir, uint32_t index, const struct fat_dirent* in)
+{
+    uint32_t pos;
+    int res = fat_dir_entry_pos(fat, dir, index, &pos);
+    return res < 0 ? res : fat_io(fat, pos, (void*)in, sizeof(*in), true);
+}
+
+/* Entradas que não representam arquivos para o usuário. */
+static bool fat_entry_is_hidden_kind(const struct fat_dirent* e)
+{
+    return e->name[0] == DIRENT_DELETED || e->attr == FAT_ATTR_LFN || (e->attr & FAT_ATTR_VOLUME_ID);
+}
+
+/*
+ * Percorre o diretório chamando visit() para cada entrada "de verdade"
+ * (pula apagadas, nomes longos e o rótulo do volume; o original mostrava
+ * tudo isso no ls — F09). Para quando visit() devolve != 0.
+ */
+typedef int (*fat_visit_fn)(const struct fat_dirent* e, uint32_t index, void* ctx);
+
+static int fat_dir_foreach(struct fat_private* fat, uint32_t dir, fat_visit_fn visit, void* ctx)
+{
+    struct fat_dirent e;
+    for (uint32_t index = 0;; index++)
+    {
+        int res = fat_dir_read(fat, dir, index, &e);
+        if (res == -ENOENT)
+        {
+            return 0;
+        }
+        if (res < 0)
+        {
+            return res;
+        }
+        if (e.name[0] == DIRENT_END)
+        {
+            return 0;
+        }
+        if (fat_entry_is_hidden_kind(&e))
+        {
+            continue;
+        }
+        res = visit(&e, index, ctx);
+        if (res)
+        {
+            return res;
+        }
+    }
+}
+
+struct find_ctx
+{
+    const uint8_t* name;
+    struct fat_node* out;
+    uint32_t dir;
+};
+
+static int fat_find_visit(const struct fat_dirent* e, uint32_t index, void* ctx)
+{
+    struct find_ctx* f = ctx;
+    if (memcmp(e->name, f->name, 11) != 0)
+    {
+        return 0;
+    }
+    f->out->entry = *e;
+    f->out->is_root = false;
+    f->out->parent = f->dir;
+    f->out->index = index;
+    return 1;
+}
+
+static int fat_find_in_dir(struct fat_private* fat, uint32_t dir, const uint8_t name[11], struct fat_node* out)
+{
+    struct find_ctx ctx = { .name = name, .out = out, .dir = dir };
+    int res = fat_dir_foreach(fat, dir, fat_find_visit, &ctx);
+    if (res < 0)
+    {
+        return res;
+    }
+    return res == 1 ? PEACHOS_ALL_OK : -ENOENT;
+}
+
+static void fat_root_node(struct fat_node* out)
+{
+    memset(out, 0, sizeof(*out));
+    out->is_root = true;
+    out->entry.attr = FAT_ATTR_DIRECTORY;
+}
+
+static uint32_t fat_node_dir_cluster(const struct fat_node* node)
+{
+    return node->is_root ? ROOT_CLUSTER : fat_entry_cluster(&node->entry);
+}
+
+/* Segue o caminho a partir da raiz. path == NULL é a própria raiz. */
+static int fat_resolve(struct fat_private* fat, struct path_part* path, struct fat_node* out)
+{
+    fat_root_node(out);
+    for (struct path_part* part = path; part; part = part->next)
+    {
+        if (!(out->entry.attr & FAT_ATTR_DIRECTORY))
+        {
+            return -ENOTDIR;
+        }
+
+        uint8_t name[11];
+        uint8_t nt;
+        if (fat_name_from_string(part->part, name, &nt) < 0)
+        {
+            return -ENOENT;   /* um nome que não cabe em 8.3 não existe no disco */
+        }
+
+        uint32_t dir = fat_node_dir_cluster(out);
+        int res = fat_find_in_dir(fat, dir, name, out);
+        if (res < 0)
+        {
+            return res;
+        }
+    }
+    return PEACHOS_ALL_OK;
+}
+
+/* Resolve tudo menos o último componente, que é devolvido em *last. */
+static int fat_resolve_parent(struct fat_private* fat, struct path_part* path,
+                              uint32_t* parent_dir, const char** last)
+{
+    if (!path)
+    {
+        return -EEXIST;   /* a raiz sempre existe */
+    }
+
+    struct path_part* tail = path;
+    while (tail->next)
+    {
+        tail = tail->next;
+    }
+
+    struct fat_node node;
+    fat_root_node(&node);
+    for (struct path_part* part = path; part != tail; part = part->next)
+    {
+        uint8_t name[11];
+        uint8_t nt;
+        if (fat_name_from_string(part->part, name, &nt) < 0)
+        {
+            return -ENOENT;
+        }
+        int res = fat_find_in_dir(fat, fat_node_dir_cluster(&node), name, &node);
+        if (res < 0)
+        {
+            return res;
+        }
+        if (!(node.entry.attr & FAT_ATTR_DIRECTORY))
+        {
+            return -ENOTDIR;
+        }
+    }
+
+    *parent_dir = fat_node_dir_cluster(&node);
+    *last = tail->part;
+    return PEACHOS_ALL_OK;
+}
+
+/*
+ * Grava `e` na primeira posição livre do diretório. Subdiretórios crescem
+ * ganhando um cluster novo; a raiz tem tamanho fixo (-ENOSPC quando cheia).
+ */
+static int fat_dir_add(struct fat_private* fat, uint32_t dir, const struct fat_dirent* e, uint32_t* index_out)
+{
+    struct fat_dirent cur;
+    uint32_t index = 0;
+    for (;; index++)
+    {
+        int res = fat_dir_read(fat, dir, index, &cur);
+        if (res == -ENOENT)
+        {
+            break;
+        }
+        if (res < 0)
+        {
+            return res;
+        }
+        if (cur.name[0] == DIRENT_END || cur.name[0] == DIRENT_DELETED)
+        {
+            *index_out = index;
+            return fat_dir_write(fat, dir, index, e);
+        }
+    }
+
+    if (dir == ROOT_CLUSTER)
+    {
+        return -ENOSPC;
+    }
+
+    uint32_t last = dir;
+    for (uint32_t next = dir; next;)
+    {
+        last = next;
+        int res = fat_next_cluster(fat, last, &next);
+        if (res < 0)
+        {
+            return res;
+        }
+    }
+
+    uint32_t fresh;
+    int res = fat_alloc_cluster(fat, last, &fresh);
+    if (res < 0)
+    {
+        return res;
+    }
+    *index_out = index;
+    return fat_dir_write(fat, dir, index, e);
+}
+
+static int fat_new_entry(struct fat_private* fat, uint32_t dir, const char* name, uint8_t attr,
+                         uint32_t cluster, struct fat_node* out)
+{
+    struct fat_dirent e;
+    memset(&e, 0, sizeof(e));
+
+    int res = fat_name_from_string(name, e.name, &e.nt_flags);
+    if (res < 0)
+    {
+        return res;
+    }
+
+    struct fat_node existing;
+    res = fat_find_in_dir(fat, dir, e.name, &existing);
+    if (res == PEACHOS_ALL_OK)
+    {
+        return -EEXIST;   /* o original aceitava nomes duplicados (F08) */
+    }
+    if (res != -ENOENT)
+    {
+        return res;
+    }
+
+    e.attr = attr;
+    e.cluster_low = (uint16_t)cluster;
+    fat_stamp(&e, true);
+
+    uint32_t index;
+    res = fat_dir_add(fat, dir, &e, &index);
+    if (res < 0)
+    {
+        return res;
+    }
+
+    out->entry = e;
+    out->is_root = false;
+    out->parent = dir;
+    out->index = index;
+    return PEACHOS_ALL_OK;
+}
+
+/* ===========================================================================
+ * Operações da VFS
+ * ======================================================================== */
+
+static int fat16_resolve(struct disk* disk);
+static void* fat16_open(struct disk* disk, struct path_part* path, FILE_MODE mode);
+static int fat16_read(struct disk* disk, void* private, void* out, uint32_t size);
+static int fat16_write(struct disk* disk, void* private, const void* in, uint32_t size);
+static int fat16_seek(void* private, int32_t offset, FILE_SEEK_MODE seek_mode);
+static int fat16_stat(struct disk* disk, void* private, struct peachos_stat* stat);
+static int fat16_readdir(struct disk* disk, void* private, struct peachos_dirent* out);
+static int fat16_close(void* private);
+static int fat16_mkdir(struct disk* disk, struct path_part* path);
+static int fat16_unlink(struct disk* disk, struct path_part* path);
+
+static struct filesystem fat16_fs = {
+    .resolve = fat16_resolve,
+    .open = fat16_open,
+    .read = fat16_read,
+    .write = fat16_write,
+    .seek = fat16_seek,
+    .stat = fat16_stat,
+    .readdir = fat16_readdir,
+    .close = fat16_close,
+    .mkdir = fat16_mkdir,
+    .unlink = fat16_unlink,
+    .name = "FAT16",
+};
+
+struct filesystem* fat16_init(void)
+{
+    return &fat16_fs;
+}
+
+static int fat16_resolve(struct disk* disk)
+{
+    struct fat_private* fat = kzalloc(sizeof(struct fat_private));
+    if (!fat)
+    {
+        return -ENOMEM;
+    }
+    fat->disk = disk;
+
+    uint8_t sector[SECTOR_SIZE];
+    int res = disk_read_block(disk, 0, 1, sector);
+    if (res < 0)
+    {
+        kfree(fat);
+        return res;
+    }
+    memcpy(&fat->bpb, sector, sizeof(fat->bpb));
+
+    struct fat_bpb* bpb = &fat->bpb;
+    uint32_t total = bpb->number_of_sectors ? bpb->number_of_sectors : bpb->sectors_big;
+    if (bpb->bytes_per_sector != SECTOR_SIZE || bpb->sectors_per_cluster == 0 ||
+        bpb->fat_copies == 0 || bpb->sectors_per_fat == 0 || total == 0)
+    {
+        kfree(fat);
+        return -EFSNOTUS;
+    }
+
+    fat->fat_start = bpb->reserved_sectors;
+    fat->fat_sectors = bpb->sectors_per_fat;
+    fat->fat_copies = bpb->fat_copies;
+    fat->root_start = fat->fat_start + fat->fat_copies * fat->fat_sectors;
+    fat->root_entries = bpb->root_dir_entries;
+    uint32_t root_sectors = (fat->root_entries * sizeof(struct fat_dirent) + SECTOR_SIZE - 1) / SECTOR_SIZE;
+    fat->data_start = fat->root_start + root_sectors;
+    fat->sectors_per_cluster = bpb->sectors_per_cluster;
+    fat->cluster_bytes = fat->sectors_per_cluster * SECTOR_SIZE;
+    fat->cluster_count = (total - fat->data_start) / fat->sectors_per_cluster;
+    fat->free_hint = 2;
+
+    /* O tipo de FAT é definido SÓ pelo número de clusters (especificação
+     * da Microsoft): menos de 4085 é FAT12, 65525 ou mais é FAT32. */
+    if (fat->cluster_count < 4085 || fat->cluster_count >= 65525)
+    {
+        kfree(fat);
+        return -EFSNOTUS;
+    }
+
+    disk->fs_private = fat;
+    return PEACHOS_ALL_OK;
+}
+
+static struct fat_file* fat_file_from_node(struct fat_private* fat, const struct fat_node* node, FILE_MODE mode)
+{
+    struct fat_file* file = kzalloc(sizeof(struct fat_file));
+    if (!file)
+    {
+        return NULL;
+    }
+    file->fat = fat;
+    file->mode = mode;
+    file->is_dir = (node->entry.attr & FAT_ATTR_DIRECTORY) != 0;
+    file->first_cluster = fat_node_dir_cluster(node);
+    file->size = file->is_dir ? 0 : node->entry.size;
+    file->attr = node->entry.attr;
+    file->mdate = node->entry.mdate;
+    file->mtime = node->entry.mtime;
+    file->has_entry = !node->is_root;
+    file->entry_dir = node->parent;
+    file->entry_index = node->index;
+    return file;
+}
+
+/* Grava tamanho, primeiro cluster e data de modificação na entrada. */
+static int fat_file_sync_entry(struct fat_file* file)
+{
+    if (!file->has_entry)
+    {
+        return PEACHOS_ALL_OK;
+    }
+
+    struct fat_dirent e;
+    int res = fat_dir_read(file->fat, file->entry_dir, file->entry_index, &e);
+    if (res < 0)
+    {
+        return res;
+    }
+    e.size = file->size;
+    e.cluster_low = (uint16_t)file->first_cluster;
+    e.cluster_high = 0;
+    e.attr |= FAT_ATTR_ARCHIVE;
+    fat_stamp(&e, false);
+    file->mdate = e.mdate;
+    file->mtime = e.mtime;
+    return fat_dir_write(file->fat, file->entry_dir, file->entry_index, &e);
+}
+
+static void* fat16_open(struct disk* disk, struct path_part* path, FILE_MODE mode)
+{
+    struct fat_private* fat = disk->fs_private;
+    struct fat_node node;
+
+    int res = fat_resolve(fat, path, &node);
+    if (res == -ENOENT && mode != FILE_MODE_READ)
+    {
+        uint32_t parent;
+        const char* name;
+        res = fat_resolve_parent(fat, path, &parent, &name);
+        if (res == PEACHOS_ALL_OK)
+        {
+            res = fat_new_entry(fat, parent, name, FAT_ATTR_ARCHIVE, 0, &node);
+        }
+    }
+    if (res < 0)
+    {
+        return ERROR(res);
+    }
+
+    bool is_dir = (node.entry.attr & FAT_ATTR_DIRECTORY) != 0;
+    if (is_dir && mode != FILE_MODE_READ)
+    {
+        return ERROR(-EISDIR);
+    }
+    if ((node.entry.attr & FAT_ATTR_READ_ONLY) && mode != FILE_MODE_READ)
+    {
+        return ERROR(-ERDONLY);
+    }
+
+    struct fat_file* file = fat_file_from_node(fat, &node, mode);
+    if (!file)
+    {
+        return ERROR(-ENOMEM);
+    }
+
+    if (mode == FILE_MODE_WRITE && (file->size || file->first_cluster))
+    {
+        /* "w" trunca: devolve os clusters e zera o tamanho. */
+        res = fat_free_chain(fat, file->first_cluster);
+        file->first_cluster = 0;
+        file->size = 0;
+        if (res == PEACHOS_ALL_OK)
+        {
+            res = fat_file_sync_entry(file);
+        }
+        if (res < 0)
+        {
+            kfree(file);
+            return ERROR(res);
+        }
+    }
+    else if (mode == FILE_MODE_APPEND)
+    {
+        file->pos = file->size;
+    }
+
+    return file;
+}
+
+/*
+ * Cluster que contém o byte `pos` do arquivo. Com `extend`, aloca o que
+ * faltar no fim da cadeia (escrita). Aproveita o cursor da chamada anterior
+ * para leituras/escritas sequenciais custarem O(1) em vez de O(n).
+ */
+static int fat_file_cluster_at(struct fat_file* file, uint32_t pos, bool extend, uint32_t* out)
+{
+    struct fat_private* fat = file->fat;
+    uint32_t index = pos / fat->cluster_bytes;
+
+    if (!file->first_cluster)
+    {
+        if (!extend)
         {
             return -EIO;
         }
-        print("Poneiro movido: \n");
-
-        uint16_t value = 0;
-        res = diskstreamer_read(stream, &value, sizeof(value));
-        if (res != PEACHOS_ALL_OK)
+        int res = fat_alloc_cluster(fat, 0, &file->first_cluster);
+        if (res < 0)
         {
-            return -EIO;
+            return res;
         }
-        print("cluster lido \n");
+        file->cursor_cluster = 0;
+    }
 
-        if (value == 0x0000)
+    uint32_t cluster = file->first_cluster;
+    uint32_t at = 0;
+    if (file->cursor_cluster && file->cursor_index <= index)
+    {
+        cluster = file->cursor_cluster;
+        at = file->cursor_index;
+    }
+
+    for (; at < index; at++)
+    {
+        uint32_t next;
+        int res = fat_next_cluster(fat, cluster, &next);
+        if (res < 0)
         {
-            // Achou cluster livre! Agora marcar como fim de arquivo (usado)
-            print("Achei 1 cluster livre: \n");
-            res = fat16_set_fat_entry(disk, i, 0xFFFF);
+            return res;
+        }
+        if (!next)
+        {
+            if (!extend)
+            {
+                return -EIO;
+            }
+            res = fat_alloc_cluster(fat, cluster, &next);
             if (res < 0)
             {
                 return res;
             }
-
-            return i;
         }
-
-        print("cluster ocupado");
+        cluster = next;
     }
 
-    return -ENOMEM; // Nenhum cluster livre
-}
-
-int fat16_write_cluster(struct disk* disk, int cluster, void* data, size_t total)
-{
-    int res = 0;
-    struct fat_private* private = disk->fs_private;
-    struct disk_stream* stream = private->cluster_read_stream;
-
-    int sector = fat16_cluster_to_sector(private, cluster);
-    int pos = sector * disk->sector_size;
-
-    res = diskstreamer_seek(stream, pos);
-    if (res != PEACHOS_ALL_OK)
-    {
-        return -EIO;
-    }
-
-    res = diskstreamer_write(stream, data, total);
-    if (res != PEACHOS_ALL_OK)
-    {
-        return -EIO;
-    }
-
+    file->cursor_cluster = cluster;
+    file->cursor_index = index;
+    *out = cluster;
     return PEACHOS_ALL_OK;
 }
 
-int fat16_add_directory_item(struct disk* disk, struct fat_directory* directory, struct fat_directory_item* item)
+static int fat16_read(struct disk* disk, void* private, void* out, uint32_t size)
 {
-    struct fat_private* private = disk->fs_private;
-    struct disk_stream* stream = private->directory_stream;
-
-    int res = 0;
-    int sector_size = disk->sector_size;
-    int item_size = sizeof(struct fat_directory_item);
-    int total_items = (sector_size * (directory->ending_sector_pos - directory->sector_pos)) / item_size;
-
-    for (int i = 0; i < total_items; i++)
+    struct fat_file* file = private;
+    if (file->is_dir)
     {
-        int offset = fat16_sector_to_absolute(disk, directory->sector_pos) + (i * item_size);
-        res = diskstreamer_seek(stream, offset);
-        if (res != PEACHOS_ALL_OK)
+        return -EISDIR;
+    }
+
+    /* Nunca lê além do fim do arquivo (o original lia, F07). */
+    if (file->pos >= file->size)
+    {
+        return 0;
+    }
+    if (size > file->size - file->pos)
+    {
+        size = file->size - file->pos;
+    }
+
+    uint8_t* dst = out;
+    uint32_t done = 0;
+    while (done < size)
+    {
+        uint32_t cluster;
+        int res = fat_file_cluster_at(file, file->pos, false, &cluster);
+        if (res < 0)
         {
-            return -EIO;
+            return res;
         }
 
-        struct fat_directory_item tmp;
-        res = diskstreamer_read(stream, &tmp, item_size);
-        if (res != PEACHOS_ALL_OK)
+        /* No máximo até o fim DESTE cluster; o próximo pedaço segue a cadeia.
+         * O original lia `cluster_bytes` a partir do meio e invadia o cluster
+         * fisicamente vizinho (F06). */
+        uint32_t offset = file->pos % file->fat->cluster_bytes;
+        uint32_t chunk = file->fat->cluster_bytes - offset;
+        if (chunk > size - done)
         {
-            return -EIO;
+            chunk = size - done;
         }
 
-        if (tmp.filename[0] == 0x00 || tmp.filename[0] == 0xE5)
+        uint32_t byte_pos = fat_cluster_to_sector(file->fat, cluster) * SECTOR_SIZE + offset;
+        res = fat_io(file->fat, byte_pos, dst + done, chunk, false);
+        if (res < 0)
         {
-            // Encontramos espaço livre, gravar aqui
-            res = diskstreamer_seek(stream, offset);
-            if (res != PEACHOS_ALL_OK)
-            {
-                return -EIO;
-            }
-
-            res = diskstreamer_write(stream, item, item_size);
-            if (res != PEACHOS_ALL_OK)
-            {
-                return -EIO;
-            }
-
-            return PEACHOS_ALL_OK;
+            return res;
         }
+        done += chunk;
+        file->pos += chunk;
     }
-
-    return -ENOSPC; // Sem espaço no diretório
+    return (int)done;
 }
 
-
-/**
- * Gets the correct cluster to use based on the starting cluster and the offset
- */
-static int fat16_get_cluster_for_offset(struct disk *disk, int starting_cluster, int offset)
+static int fat16_write(struct disk* disk, void* private, const void* in, uint32_t size)
 {
-    int res = 0;
-    struct fat_private *private = disk->fs_private;
-    int size_of_cluster_bytes = private->header.primary_header.sectors_per_cluster * disk->sector_size;
-    int cluster_to_use = starting_cluster;
-    int clusters_ahead = offset / size_of_cluster_bytes;
-    for (int i = 0; i < clusters_ahead; i++)
+    struct fat_file* file = private;
+    if (file->is_dir)
     {
-        int entry = fat16_get_fat_entry(disk, cluster_to_use);
-        if (entry == 0xFFf8 || entry == 0xFFFF)
-        {
-            // We are at the last entry in the file
-            res = -EIO;
-            goto out;
-        }
-
-        // Sector is marked as bad?
-        if (entry == PEACHOS_FAT16_BAD_SECTOR)
-        {
-            res = -EIO;
-            goto out;
-        }
-
-        // Reserved sector?
-        if (entry == 0xFF0 || entry == 0xFF6)
-        {
-            res = -EIO;
-            goto out;
-        }
-
-        if (entry == 0x00)
-        {
-            res = -EIO;
-            goto out;
-        }
-
-        cluster_to_use = entry;
+        return -EISDIR;
     }
-
-    res = cluster_to_use;
-out:
-    return res;
-}
-static int fat16_read_internal_from_stream(struct disk *disk, struct disk_stream *stream, int cluster, int offset, int total, void *out)
-{
-    int res = 0;
-    struct fat_private *private = disk->fs_private;
-    int size_of_cluster_bytes = private->header.primary_header.sectors_per_cluster * disk->sector_size;
-    int cluster_to_use = fat16_get_cluster_for_offset(disk, cluster, offset);
-    if (cluster_to_use < 0)
+    if (file->mode == FILE_MODE_READ)
     {
-        res = cluster_to_use;
-        goto out;
+        return -EBADF;
     }
-
-    int offset_from_cluster = offset % size_of_cluster_bytes;
-
-    int starting_sector = fat16_cluster_to_sector(private, cluster_to_use);
-    int starting_pos = (starting_sector * disk->sector_size) + offset_from_cluster;
-    int total_to_read = total > size_of_cluster_bytes ? size_of_cluster_bytes : total;
-    res = diskstreamer_seek(stream, starting_pos);
-    if (res != PEACHOS_ALL_OK)
-    {
-        goto out;
-    }
-
-    res = diskstreamer_read(stream, out, total_to_read);
-    if (res != PEACHOS_ALL_OK)
-    {
-        goto out;
-    }
-
-    total -= total_to_read;
-    if (total > 0)
-    {
-        // We still have more to read
-        res = fat16_read_internal_from_stream(disk, stream, cluster, offset + total_to_read, total, out + total_to_read);
-    }
-
-out:
-    return res;
-}
-
-static int fat16_read_internal(struct disk *disk, int starting_cluster, int offset, int total, void *out)
-{
-    struct fat_private *fs_private = disk->fs_private;
-    struct disk_stream *stream = fs_private->cluster_read_stream;
-    return fat16_read_internal_from_stream(disk, stream, starting_cluster, offset, total, out);
-}
-
-void fat16_free_directory(struct fat_directory *directory)
-{
-    if (!directory)
-    {
-        return;
-    }
-
-    if (directory->item)
-    {
-        kfree(directory->item);
-    }
-
-    kfree(directory);
-}
-
-void fat16_fat_item_free(struct fat_item *item)
-{
-    if (item->type == FAT_ITEM_TYPE_DIRECTORY)
-    {
-        fat16_free_directory(item->directory);
-    }
-    else if (item->type == FAT_ITEM_TYPE_FILE)
-    {
-        kfree(item->item);
-    }
-
-    kfree(item);
-}
-
-struct fat_directory *fat16_load_fat_directory(struct disk *disk, struct fat_directory_item *item)
-{
-    int res = 0;
-    struct fat_directory *directory = 0;
-    struct fat_private *fat_private = disk->fs_private;
-    if (!(item->attribute & FAT_FILE_SUBDIRECTORY))
-    {
-        res = -EINVARG;
-        goto out;
-    }
-
-    directory = kzalloc(sizeof(struct fat_directory));
-    if (!directory)
-    {
-        res = -ENOMEM;
-        goto out;
-    }
-
-    int cluster = fat16_get_first_cluster(item);
-    int cluster_sector = fat16_cluster_to_sector(fat_private, cluster);
-    int total_items = fat16_get_total_items_for_directory(disk, cluster_sector);
-    directory->total = total_items;
-    int directory_size = directory->total * sizeof(struct fat_directory_item);
-    directory->item = kzalloc(directory_size);
-    if (!directory->item)
-    {
-        res = -ENOMEM;
-        goto out;
-    }
-
-    res = fat16_read_internal(disk, cluster, 0x00, directory_size, directory->item);
-    if (res != PEACHOS_ALL_OK)
-    {
-        goto out;
-    }
-
-out:
-    if (res != PEACHOS_ALL_OK)
-    {
-        fat16_free_directory(directory);
-    }
-    return directory;
-}
-struct fat_item *fat16_new_fat_item_for_directory_item(struct disk *disk, struct fat_directory_item *item)
-{
-    struct fat_item *f_item = kzalloc(sizeof(struct fat_item));
-    if (!f_item)
+    if (size == 0)
     {
         return 0;
     }
 
-    if (item->attribute & FAT_FILE_SUBDIRECTORY)
+    const uint8_t* src = in;
+    uint32_t done = 0;
+    int res = PEACHOS_ALL_OK;
+    while (done < size)
     {
-        f_item->directory = fat16_load_fat_directory(disk, item);
-        f_item->type = FAT_ITEM_TYPE_DIRECTORY;
-        return f_item;
-    }
-
-    f_item->type = FAT_ITEM_TYPE_FILE;
-    f_item->item = fat16_clone_directory_item(item, sizeof(struct fat_directory_item));
-    return f_item;
-}
-
-struct fat_item *fat16_find_item_in_directory(struct disk *disk, struct fat_directory *directory, const char *name)
-{
-    struct fat_item *f_item = 0;
-    char tmp_filename[PEACHOS_MAX_PATH];
-    for (int i = 0; i < directory->total; i++)
-    {
-        fat16_get_full_relative_filename(&directory->item[i], tmp_filename, sizeof(tmp_filename));
-        if (istrncmp(tmp_filename, name, sizeof(tmp_filename)) == 0)
+        uint32_t cluster;
+        res = fat_file_cluster_at(file, file->pos, true, &cluster);
+        if (res < 0)
         {
-            // Found it let's create a new fat_item
-            f_item = fat16_new_fat_item_for_directory_item(disk, &directory->item[i]);
-        }
-    }
-
-    return f_item;
-}
-
-struct fat_item *fat16_get_directory_entry(struct disk *disk, struct path_part *path)
-{
-    struct fat_private *fat_private = disk->fs_private;
-    struct fat_item *current_item = 0;
-    struct fat_item *root_item = fat16_find_item_in_directory(disk, &fat_private->root_directory, path->part);
-    
-    // ✅ Se path for NULL, quer dizer que queremos a raiz "/"
-    if (!path || !path->part) {
-        current_item = kzalloc(sizeof(struct fat_item));
-        if (!current_item) return 0;
-
-        current_item->type = FAT_ITEM_TYPE_DIRECTORY;
-        current_item->directory = &fat_private->root_directory;
-        return current_item;
-    }
-
-    if (!root_item)
-    {
-        goto out;
-    }
-
-    struct path_part *next_part = path->next;
-    current_item = root_item;
-    while (next_part != 0)
-    {
-        if (current_item->type != FAT_ITEM_TYPE_DIRECTORY)
-        {
-            current_item = 0;
             break;
         }
 
-        struct fat_item *tmp_item = fat16_find_item_in_directory(disk, current_item->directory, next_part->part);
-        fat16_fat_item_free(current_item);
-        current_item = tmp_item;
-        next_part = next_part->next;
+        uint32_t offset = file->pos % file->fat->cluster_bytes;
+        uint32_t chunk = file->fat->cluster_bytes - offset;
+        if (chunk > size - done)
+        {
+            chunk = size - done;
+        }
+
+        uint32_t byte_pos = fat_cluster_to_sector(file->fat, cluster) * SECTOR_SIZE + offset;
+        res = fat_io(file->fat, byte_pos, (void*)(src + done), chunk, true);
+        if (res < 0)
+        {
+            break;
+        }
+        done += chunk;
+        file->pos += chunk;
     }
-out:
-    return current_item;
+
+    if (file->pos > file->size)
+    {
+        file->size = file->pos;
+    }
+
+    /* Mesmo numa falha parcial, registra o que foi escrito. */
+    int sync = fat_file_sync_entry(file);
+    if (done > 0)
+    {
+        return (int)done;
+    }
+    return res < 0 ? res : sync;
 }
 
-void *fat16_open(struct disk *disk, struct path_part *path, FILE_MODE mode)
+static int fat16_seek(void* private, int32_t offset, FILE_SEEK_MODE seek_mode)
 {
-    struct fat_file_descriptor *descriptor = 0;
-    int err_code = 0;
-    if (mode != FILE_MODE_READ)
+    struct fat_file* file = private;
+    if (file->is_dir)
     {
-        err_code = -ERDONLY;
-        goto err_out;
+        return -EISDIR;
     }
 
-    descriptor = kzalloc(sizeof(struct fat_file_descriptor));
-    if (!descriptor)
+    int64_t base;
+    switch (seek_mode)
     {
-        err_code = -ENOMEM;
-        goto err_out;
+    case SEEK_SET: base = 0; break;
+    case SEEK_CUR: base = file->pos; break;
+    case SEEK_END: base = file->size; break;
+    default:       return -EINVARG;
     }
 
-    descriptor->item = fat16_get_directory_entry(disk, path->next);
-    if (!descriptor->item)
+    int64_t target = base + offset;
+    if (target < 0 || target > (int64_t)file->size)
     {
-        err_code = -EIO;
-        goto err_out;
+        return -ESEEK;
     }
-
-    descriptor->pos = 0;
-    return descriptor;
-
-err_out:
-    if(descriptor)
-        kfree(descriptor);
-
-    return ERROR(err_code);
+    file->pos = (uint32_t)target;
+    return (int)file->pos;
 }
 
-static void fat16_free_file_descriptor(struct fat_file_descriptor* desc)
+static int fat16_stat(struct disk* disk, void* private, struct peachos_stat* stat)
 {
-    fat16_fat_item_free(desc->item);
-    kfree(desc);
+    struct fat_file* file = private;
+    memset(stat, 0, sizeof(*stat));
+    stat->size = file->size;
+    stat->mdate = file->mdate;
+    stat->mtime = file->mtime;
+    if (file->is_dir)
+    {
+        stat->flags |= PEACHOS_STAT_DIRECTORY;
+    }
+    if (file->attr & FAT_ATTR_READ_ONLY)
+    {
+        stat->flags |= PEACHOS_STAT_READ_ONLY;
+    }
+    return PEACHOS_ALL_OK;
 }
 
-
-int fat16_close(void* private)
+struct readdir_ctx
 {
-    fat16_free_file_descriptor((struct fat_file_descriptor*) private);
+    struct peachos_dirent* out;
+    uint32_t start;
+    uint32_t found_index;
+};
+
+static int fat_readdir_visit(const struct fat_dirent* e, uint32_t index, void* ctx)
+{
+    struct readdir_ctx* r = ctx;
+    if (index < r->start)
+    {
+        return 0;
+    }
+
+    memset(r->out, 0, sizeof(*r->out));
+    fat_name_to_string(e, r->out->name);
+    r->out->size = e->size;
+    r->out->mdate = e->mdate;
+    r->out->mtime = e->mtime;
+    if (e->attr & FAT_ATTR_DIRECTORY)
+    {
+        r->out->flags |= PEACHOS_STAT_DIRECTORY;
+        r->out->size = 0;
+    }
+    if (e->attr & FAT_ATTR_READ_ONLY)
+    {
+        r->out->flags |= PEACHOS_STAT_READ_ONLY;
+    }
+    r->found_index = index;
+    return 1;
+}
+
+static int fat16_readdir(struct disk* disk, void* private, struct peachos_dirent* out)
+{
+    struct fat_file* file = private;
+    if (!file->is_dir)
+    {
+        return -ENOTDIR;
+    }
+
+    struct readdir_ctx ctx = { .out = out, .start = file->dir_index };
+    int res = fat_dir_foreach(file->fat, file->first_cluster, fat_readdir_visit, &ctx);
+    if (res <= 0)
+    {
+        return res;   /* 0 = fim do diretório */
+    }
+    file->dir_index = ctx.found_index + 1;
+    return 1;
+}
+
+static int fat16_close(void* private)
+{
+    kfree(private);
+    return PEACHOS_ALL_OK;
+}
+
+/*
+ * Cria um diretório: aloca um cluster ZERADO, grava "." (ele mesmo) e ".."
+ * (o pai; 0 quando o pai é a raiz — o original gravava o cluster da primeira
+ * entrada da raiz) e só então cria a entrada no pai. Se algo falhar no meio,
+ * o cluster é devolvido.
+ */
+static int fat16_mkdir(struct disk* disk, struct path_part* path)
+{
+    struct fat_private* fat = disk->fs_private;
+    uint32_t parent;
+    const char* name;
+
+    int res = fat_resolve_parent(fat, path, &parent, &name);
+    if (res < 0)
+    {
+        return res;
+    }
+
+    uint8_t check[11];
+    uint8_t nt;
+    res = fat_name_from_string(name, check, &nt);
+    if (res < 0)
+    {
+        return res;
+    }
+    struct fat_node existing;
+    res = fat_find_in_dir(fat, parent, check, &existing);
+    if (res == PEACHOS_ALL_OK)
+    {
+        return -EEXIST;
+    }
+    if (res != -ENOENT)
+    {
+        return res;
+    }
+
+    uint32_t cluster;
+    res = fat_alloc_cluster(fat, 0, &cluster);
+    if (res < 0)
+    {
+        return res;
+    }
+
+    struct fat_dirent dots[2];
+    memset(dots, 0, sizeof(dots));
+    memcpy(dots[0].name, ".          ", 11);
+    memcpy(dots[1].name, "..         ", 11);
+    for (int i = 0; i < 2; i++)
+    {
+        dots[i].attr = FAT_ATTR_DIRECTORY;
+        fat_stamp(&dots[i], true);
+    }
+    dots[0].cluster_low = (uint16_t)cluster;
+    dots[1].cluster_low = (uint16_t)parent;
+
+    res = fat_dir_write(fat, cluster, 0, &dots[0]);
+    if (res == PEACHOS_ALL_OK)
+    {
+        res = fat_dir_write(fat, cluster, 1, &dots[1]);
+    }
+
+    struct fat_node created;
+    if (res == PEACHOS_ALL_OK)
+    {
+        res = fat_new_entry(fat, parent, name, FAT_ATTR_DIRECTORY, cluster, &created);
+    }
+
+    if (res < 0)
+    {
+        fat_free_chain(fat, cluster);
+    }
+    return res;
+}
+
+static int fat_count_visit(const struct fat_dirent* e, uint32_t index, void* ctx)
+{
+    bool is_dot = e->name[0] == '.' && (e->name[1] == ' ' || (e->name[1] == '.' && e->name[2] == ' '));
+    if (!is_dot)
+    {
+        *(int*)ctx = 1;
+        return 1;
+    }
     return 0;
 }
 
-int fat16_stat(struct disk* disk, void* private, struct file_stat* stat)
+static int fat16_unlink(struct disk* disk, struct path_part* path)
 {
-    int res = 0;
-    struct fat_file_descriptor* descriptor = (struct fat_file_descriptor*) private;
-    struct fat_item* desc_item = descriptor->item;
-    if (desc_item->type != FAT_ITEM_TYPE_FILE)
+    struct fat_private* fat = disk->fs_private;
+    struct fat_node node;
+
+    if (!path)
     {
-        res = -EINVARG;
-        goto out;
+        return -EPERM;   /* a raiz não pode ser apagada */
     }
 
-    struct fat_directory_item* ritem = desc_item->item;
-    stat->filesize = ritem->filesize;
-    stat->flags = 0x00;
-
-    if (ritem->attribute & FAT_FILE_READ_ONLY)
+    int res = fat_resolve(fat, path, &node);
+    if (res < 0)
     {
-        stat->flags |= FILE_STAT_READ_ONLY;
+        return res;
     }
-out:
-    return res;
-}
-
-int fat16_read(struct disk *disk, void *descriptor, uint32_t size, uint32_t nmemb, char *out_ptr)
-{
-    int res = 0;
-    struct fat_file_descriptor *fat_desc = descriptor;
-    struct fat_directory_item *item = fat_desc->item->item;
-    int offset = fat_desc->pos;
-    for (uint32_t i = 0; i < nmemb; i++)
+    if (node.entry.attr & FAT_ATTR_READ_ONLY)
     {
-        res = fat16_read_internal(disk, fat16_get_first_cluster(item), offset, size, out_ptr);
-        if (ISERR(res))
+        return -ERDONLY;
+    }
+
+    uint32_t cluster = fat_entry_cluster(&node.entry);
+    if (node.entry.attr & FAT_ATTR_DIRECTORY)
+    {
+        int not_empty = 0;
+        res = fat_dir_foreach(fat, cluster, fat_count_visit, &not_empty);
+        if (res < 0)
         {
-            goto out;
+            return res;
         }
-
-        out_ptr += size;
-        offset += size;
+        if (not_empty)
+        {
+            return -ENOTEMPTY;
+        }
     }
-    fat_desc->pos = offset;
-    res = nmemb;
-out:
-    return res;
-}
 
-int fat16_seek(void *private, uint32_t offset, FILE_SEEK_MODE seek_mode)
-{
-    int res = 0;
-    struct fat_file_descriptor *desc = private;
-    struct fat_item *desc_item = desc->item;
-    if (desc_item->type != FAT_ITEM_TYPE_FILE)
+    if (cluster)
     {
-        res = -EINVARG;
-        goto out;
+        res = fat_free_chain(fat, cluster);
+        if (res < 0)
+        {
+            return res;
+        }
     }
 
-    struct fat_directory_item *ritem = desc_item->item;
-    if (offset >= ritem->filesize)
+    node.entry.name[0] = DIRENT_DELETED;
+    res = fat_dir_write(fat, node.parent, node.index, &node.entry);
+    if (res < 0)
     {
-        res = -EIO;
-        goto out;
+        return res;
     }
 
-    switch (seek_mode)
+    /* Se o arquivo tinha nome longo (criado no Linux/Windows), as entradas
+     * LFN ficam logo antes da entrada 8.3 e também precisam ser apagadas. */
+    for (uint32_t i = node.index; i > 0; i--)
     {
-    case SEEK_SET:
-        desc->pos = offset;
-        break;
-
-    case SEEK_END:
-        res = -EUNIMP;
-        break;
-
-    case SEEK_CUR:
-        desc->pos += offset;
-        break;
-
-    default:
-        res = -EINVARG;
-        break;
-    }
-out:
-    return res;
-}
-
-void fat16_read_dir(const char* str)
-{
-    struct path_root* parsed_path = pathparser_parse(str, NULL);
-
-    if (!parsed_path) {
-        print("Error: Invalid path format.\n");
-        return;
-    }
-
-    struct disk* disk = disk_get(parsed_path->drive_no);
-    if (!disk || !disk->filesystem) {
-        print("Error: Disk or filesystem not found.\n");
-        pathparser_free(parsed_path);
-        return;
-    }
-
-    struct fat_item* item = NULL;
-    struct fat_directory* directory = NULL;
-
-    if (!parsed_path->first->next) {
-        directory = kzalloc(sizeof(struct fat_directory));
-        fat16_get_root_directory(disk, disk->fs_private, directory);
-    } else {
-        item = fat16_get_directory_entry(disk, parsed_path->first->next);
-
-        if (!item || item->type != FAT_ITEM_TYPE_DIRECTORY) {
-            print("Error: Directory not found.\n");
-            pathparser_free(parsed_path);
-            if (item) fat16_fat_item_free(item);
-            return;
+        struct fat_dirent lfn;
+        res = fat_dir_read(fat, node.parent, i - 1, &lfn);
+        if (res < 0 || lfn.attr != FAT_ATTR_LFN || lfn.name[0] == DIRENT_DELETED)
+        {
+            break;
         }
-        directory = item->directory;
-    }
-
-    for (int i = 0; i < directory->total; i++) {
-        char name[PEACHOS_MAX_PATH];
-        fat16_get_full_relative_filename(&directory->item[i], name, sizeof(name));
-        print(name);
-        print("\n");
-    }
-
-    // Cleanup
-    if (item) {
-        fat16_fat_item_free(item);
-    } else {
-        fat16_free_directory(directory);
-    }
-    pathparser_free(parsed_path);
-}
-
-int fat16_read_dir_return(const char* path, char output[][PEACHOS_MAX_PATH], int max_items) {
-    struct path_root* parsed_path = pathparser_parse(path, NULL);
-    if (!parsed_path) return -EINVARG;
-
-    struct disk* disk = disk_get(parsed_path->drive_no);
-    if (!disk || !disk->filesystem) {
-        pathparser_free(parsed_path);
-        return -EIO;
-    }
-
-    struct fat_item* item = NULL;
-    struct fat_directory* directory = NULL;
-
-    if (!parsed_path->first->next) {
-        directory = kzalloc(sizeof(struct fat_directory));
-        fat16_get_root_directory(disk, disk->fs_private, directory);
-    } else {
-        item = fat16_get_directory_entry(disk, parsed_path->first->next);
-        if (!item || item->type != FAT_ITEM_TYPE_DIRECTORY) {
-            pathparser_free(parsed_path);
-            if (item) fat16_fat_item_free(item);
-            return -EIO;
+        lfn.name[0] = DIRENT_DELETED;
+        res = fat_dir_write(fat, node.parent, i - 1, &lfn);
+        if (res < 0)
+        {
+            return res;
         }
-        directory = item->directory;
     }
-
-    int count = 0;
-    for (int i = 0; i < directory->total && count < max_items; i++) {
-        fat16_get_full_relative_filename(&directory->item[i], output[count], PEACHOS_MAX_PATH);
-        count++;
-    }
-
-    // Libera memória
-    if (item)
-        fat16_fat_item_free(item);
-    else
-        fat16_free_directory(directory);
-
-    pathparser_free(parsed_path);
-    return count;
-}
-
-void fat16_cat(const char* path) {
-    struct path_root* parsed = pathparser_parse(path, NULL);
-    if (!parsed) {
-        print("Path inválido\n");
-        return;
-    }
-
-    struct disk* disk = disk_get(parsed->drive_no);
-    if (!disk || !disk->filesystem) {
-        print("Disco ou FS não encontrados\n");
-        pathparser_free(parsed);
-        return;
-    }
-
-    struct fat_file_descriptor* desc = fat16_open(disk, parsed->first, FILE_MODE_READ);
-    if (ISERR(desc)) {
-        print("Erro ao abrir arquivo\n");
-        pathparser_free(parsed);
-        return;
-    }
-
-    char buf[512];
-    int bytes_read = fat16_read(disk, desc, 1, sizeof(buf), buf);
-    if (bytes_read > 0) {
-        buf[bytes_read] = 0;
-        print(buf);
-    }
-
-    fat16_close(desc);
-    pathparser_free(parsed);
-}
-
-void fat16_format_filename(const char* input, uint8_t* output)
-{
-    memset(output, ' ', 8); // Preenche com espaços
-
-    size_t len = strlen(input);
-    for (int i = 0; i < 8 && i < len && input[i] != '.'; i++) {
-        char c = input[i];
-
-        if (c >= 'a' && c <= 'z') {
-            c -= 32; // Converte pra maiúsculo
-        }
-
-        output[i] = c;
-    }
-}
-
-int fat16_mkdir(const char* path) {
-    int res = 0;
-    print("criando: \n");
-    print(path);
-    print("\n");
-
-    struct path_root* parsed = pathparser_parse(path, NULL);
-
-    print("caminho tratado \n");
-
-    struct disk* disk = disk_get(parsed->drive_no);
-    if (!disk || !disk->filesystem) {
-        res = -EIO;
-        goto out;
-    }
-
-    struct path_part* new_dir_name = parsed->first;
-    while (new_dir_name->next) {
-        new_dir_name = new_dir_name->next;
-    }
-
-    struct fat_item* parent_item = fat16_get_directory_entry(disk, parsed->first);
-    print("Procurando diretorio pai \n");
-    if (!parent_item || parent_item->type != FAT_ITEM_TYPE_DIRECTORY) {
-        print("nao encontrou \n");
-        res = -EIO;
-        goto out;
-    }
-    print("Encontrou dirtorio pai \n");
-
-    struct fat_directory* parent_dir = parent_item->directory;
-
-    // 1. Alocar cluster
-    int new_cluster = fat16_allocate_free_cluster(disk);
-    if (new_cluster < 0) {
-        print("Não alocou um cluster \n");
-        res = -ENOMEM;
-        goto cleanup;
-    }
-    print("Alucou um cluster \n");
-
-    // 2. Criar entrada de diretório
-    struct fat_directory_item new_entry;
-    memset(&new_entry, 0, sizeof(new_entry));
-    fat16_format_filename(new_dir_name->part, new_entry.filename);
-    new_entry.attribute = FAT_FILE_SUBDIRECTORY;
-    new_entry.low_16_bits_first_cluster = (new_cluster & 0xFFFF);
-    new_entry.high_16_bits_first_cluster = ((new_cluster >> 16) & 0xFFFF);
-
-    // 3. Escrever no diretório pai
-    res = fat16_add_directory_item(disk, parent_dir, &new_entry);
-    if (res < 0) goto cleanup;
-    print("Alocou o diretorio \n");
-
-    // 4. Inicializar diretório com "." e ".."
-    struct fat_directory_item dot_entries[2];
-    memset(dot_entries, 0, sizeof(dot_entries));
-
-    memcpy(dot_entries[0].filename, ".       ", 8);
-    dot_entries[0].attribute = FAT_FILE_SUBDIRECTORY;
-    dot_entries[0].low_16_bits_first_cluster = new_cluster;
-
-    memcpy(dot_entries[1].filename, "..      ", 8);
-    dot_entries[1].attribute = FAT_FILE_SUBDIRECTORY;
-    dot_entries[1].low_16_bits_first_cluster = fat16_get_first_cluster(parent_dir->item); // ou 0 para root
-
-    res = fat16_write_cluster(disk, new_cluster, dot_entries, sizeof(dot_entries)); // você precisa implementar
-    if (res < 0) goto cleanup;
-
-cleanup:
-    if (parent_item) fat16_fat_item_free(parent_item);
-out:
-    if (parsed) pathparser_free(parsed);
-    return res;
+    return PEACHOS_ALL_OK;
 }

@@ -29,9 +29,7 @@ QEMU    ?= qemu-system-i386
 GDB     ?= gdb
 
 BUILD   := build
-# TEMPORÁRIO: -O0 e avisos relaxados até o código legado ser corrigido
-# (o path parser original escreve em NULL e quebra com -O2; bug F02).
-OPT     ?= -O0
+OPT     ?= -O2
 
 ifeq ($(V),1)
   Q :=
@@ -50,10 +48,9 @@ endif
 # -fno-omit-frame-pointer:  backtraces legíveis no GDB.
 # -fno-tree-loop-distribute-patterns: impede o GCC de trocar o laço de
 #                           memset/memcpy por uma chamada a... memset/memcpy.
-STRICT_WARNINGS := -Wall -Wextra -Werror -Wno-unused-parameter \
-                   -Wstrict-prototypes -Wmissing-prototypes -Wshadow \
-                   -Wpointer-arith -Wwrite-strings -Wvla
-WARNINGS ?= -Wall -Wno-unused-parameter -Wno-unused-label -Wno-unused-function
+WARNINGS ?= -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Wstrict-prototypes -Wmissing-prototypes -Wshadow \
+            -Wpointer-arith -Wwrite-strings -Wvla
 
 COMMON_CFLAGS := -std=gnu11 -m32 -march=i686 -g $(OPT) \
                  -ffreestanding -fno-builtin -nostdlib \
@@ -62,18 +59,23 @@ COMMON_CFLAGS := -std=gnu11 -m32 -march=i686 -g $(OPT) \
                  -fno-asynchronous-unwind-tables \
                  $(WARNINGS) -MMD -MP
 
-KERNEL_CFLAGS := $(COMMON_CFLAGS) -Isrc -D__PEACHOS_KERNEL__
-USER_CFLAGS   := $(COMMON_CFLAGS) -Iprograms/stdlib/src
+# include/ = ABI compartilhada (peachos/*.h); . = lib/ compartilhada
+KERNEL_CFLAGS := $(COMMON_CFLAGS) -Isrc -Iinclude -I. -D__PEACHOS_KERNEL__
+USER_CFLAGS   := $(COMMON_CFLAGS) -Iprograms/stdlib/src -Iinclude -I.
 ASFLAGS       := -f elf32 -g -F dwarf
 LDFLAGS       := -nostdlib -ffreestanding -Wl,--no-warn-rwx-segments
 
 # -----------------------------------------------------------------------------
 # Kernel
 # -----------------------------------------------------------------------------
+# lib/ tem código C sem dependências, compilado no kernel E na libpeach.
+SHARED_C   := $(sort $(shell find lib -name '*.c'))
+
 KERNEL_C   := $(sort $(shell find src -name '*.c'))
 KERNEL_ASM := $(sort $(shell find src -name '*.asm' ! -path 'src/boot/*'))
 KERNEL_OBJ := $(patsubst src/%.c,$(BUILD)/kernel/%.o,$(KERNEL_C)) \
-              $(patsubst src/%.asm,$(BUILD)/kernel/%.asm.o,$(KERNEL_ASM))
+              $(patsubst src/%.asm,$(BUILD)/kernel/%.asm.o,$(KERNEL_ASM)) \
+              $(patsubst lib/%.c,$(BUILD)/kernel/lib/%.o,$(SHARED_C))
 
 KERNEL_ELF := $(BUILD)/kernel.elf
 KERNEL_BIN := $(BUILD)/kernel.bin
@@ -87,7 +89,8 @@ LIBC_SRC   := programs/stdlib/src
 LIBC_C     := $(sort $(shell find $(LIBC_SRC) -name '*.c'))
 LIBC_ASM   := $(sort $(shell find $(LIBC_SRC) -name '*.asm' ! -name 'start.asm'))
 LIBC_OBJ   := $(patsubst programs/%.c,$(BUILD)/programs/%.o,$(LIBC_C)) \
-              $(patsubst programs/%.asm,$(BUILD)/programs/%.asm.o,$(LIBC_ASM))
+              $(patsubst programs/%.asm,$(BUILD)/programs/%.asm.o,$(LIBC_ASM)) \
+              $(patsubst lib/%.c,$(BUILD)/programs/lib/%.o,$(SHARED_C))
 LIBC       := $(BUILD)/programs/libpeach.a
 CRT0       := $(BUILD)/programs/stdlib/src/start.asm.o
 USER_LD    := programs/user.ld
@@ -95,6 +98,9 @@ USER_LD    := programs/user.ld
 # Todo diretório em programs/ (exceto stdlib) é um programa: programs/NOME/**.c
 PROGRAMS     := $(sort $(filter-out stdlib,$(notdir $(patsubst %/,%,$(wildcard programs/*/)))))
 PROGRAM_ELFS := $(foreach p,$(PROGRAMS),$(BUILD)/programs/$(p).elf)
+# Cópias sem informação de debug vão para o disco; as completas ficam para o GDB.
+PROGRAM_BINS := $(foreach p,$(PROGRAMS),$(BUILD)/strip/$(p).elf)
+STRIP   := $(CROSS)strip
 
 ROOTFS_FILES := $(shell find rootfs -type f 2>/dev/null)
 
@@ -115,10 +121,15 @@ programs: $(PROGRAM_ELFS)
 
 image: $(OS_IMG)
 
-$(OS_IMG): $(BOOT_BIN) $(KERNEL_BIN) $(PROGRAM_ELFS) $(ROOTFS_FILES) tools/mkimage.py
+$(OS_IMG): $(BOOT_BIN) $(KERNEL_BIN) $(PROGRAM_BINS) $(ROOTFS_FILES) tools/mkimage.py
 	$(call say,IMAGE,$@)
 	$(Q)$(PYTHON) tools/mkimage.py --boot $(BOOT_BIN) --kernel $(KERNEL_BIN) \
-	    --rootfs rootfs --programs $(PROGRAM_ELFS) --output $@
+	    --rootfs rootfs --programs $(PROGRAM_BINS) --output $@
+
+$(BUILD)/strip/%.elf: $(BUILD)/programs/%.elf
+	$(call say,STRIP,$@)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(STRIP) --strip-debug -o $@ $<
 
 # -----------------------------------------------------------------------------
 # Regras de compilação
@@ -145,6 +156,16 @@ $(BUILD)/kernel/%.asm.o: src/%.asm
 	$(call say,NASM,$<)
 	$(Q)mkdir -p $(@D)
 	$(Q)$(AS) $(ASFLAGS) $< -o $@
+
+$(BUILD)/kernel/lib/%.o: lib/%.c
+	$(call say,CC,$<)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(CC) $(KERNEL_CFLAGS) -c $< -o $@
+
+$(BUILD)/programs/lib/%.o: lib/%.c
+	$(call say,CC,$<)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/programs/%.o: programs/%.c
 	$(call say,CC,$<)

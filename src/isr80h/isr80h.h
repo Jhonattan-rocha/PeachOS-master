@@ -1,26 +1,86 @@
-#ifndef ISR80H_H
-#define ISR80H_H
+#ifndef PEACHOS_ISR80H_H
+#define PEACHOS_ISR80H_H
 
-enum SystemCommands
-{
-    SYSTEM_COMMAND0_SUM,
-    SYSTEM_COMMAND1_PRINT,
-    SYSTEM_COMMAND2_GETKEY,
-    SYSTEM_COMMAND3_PUTCHAR,
-    SYSTEM_COMMAND4_MALLOC,
-    SYSTEM_COMMAND5_FREE,
-    SYSTEM_COMMAND6_PROCESS_LOAD_START,
-    SYSTEM_COMMAND7_INVOKE_SYSTEM_COMMAND,
-    SYSTEM_COMMAND8_GET_PROGRAM_ARGUMENTS,
-    SYSTEM_COMMAND9_EXIT,
-    SYSTEM_COMMAND10_ECHO,
-    SYSTEM_COMMAND11_LS,
-    SYSTEM_COMMAND12_MKDIR,
-    SYSTEM_COMMAND13_CLEAR,
-    SYSTEM_COMMAND14_CAT,
-    SYSTEM_COMMAND15_LS_V2
-};
+/**
+ * @file isr80h.h
+ * @brief Despacho das chamadas de sistema (int 0x80).
+ *
+ * O número da syscall chega em EAX; os argumentos estão na pilha do
+ * usuário (veja include/peachos/syscall.h). Cada tratador devolve um int
+ * que vira o EAX do programa: >= 0 é sucesso, < 0 é -código de erro.
+ */
 
-void isr80h_register_commands();
+#include <stdint.h>
+#include "peachos/syscall.h"
+
+struct interrupt_frame;
+struct task;
+
+typedef int (*ISR80H_COMMAND)(struct task* task);
+
+void isr80h_register_commands(void);
+void isr80h_register_command(int command_id, ISR80H_COMMAND command);
+
+/** Chamado por interrupt_handler; o retorno vai para frame->eax. */
+int isr80h_handle_command(int command, struct interrupt_frame* frame);
+
+/**
+ * Bloqueia a tarefa e faz a MESMA syscall ser executada de novo quando ela
+ * acordar (o EIP volta 2 bytes, o tamanho de `int 0x80`). Não retorna.
+ */
+void isr80h_block_and_restart(struct task* task, int wait_reason) __attribute__((noreturn));
+
+/** Lê um caminho do usuário e o torna absoluto em relação ao cwd. */
+int isr80h_user_path(struct task* task, uint32_t user_ptr, char* out);
+
+/** Lê o argumento @p index da syscall para @p var, ou retorna o erro. */
+#define SYSCALL_ARG(task, index, var)                               \
+    do                                                              \
+    {                                                               \
+        uint32_t _value;                                            \
+        int _res = task_get_syscall_arg((task), (index), &_value);  \
+        if (_res < 0)                                               \
+        {                                                           \
+            return _res;                                            \
+        }                                                           \
+        (var) = (__typeof__(var))_value;                            \
+    } while (0)
+
+/* Tratadores, agrupados por arquivo */
+int isr80h_command_sum(struct task* task);
+int isr80h_command_uptime(struct task* task);
+int isr80h_command_meminfo(struct task* task);
+int isr80h_command_sleep(struct task* task);
+int isr80h_command_poweroff(struct task* task);
+int isr80h_command_reboot(struct task* task);
+
+int isr80h_command_print(struct task* task);
+int isr80h_command_getkey(struct task* task);
+int isr80h_command_putchar(struct task* task);
+int isr80h_command_clear(struct task* task);
+
+int isr80h_command_malloc(struct task* task);
+int isr80h_command_free(struct task* task);
+
+int isr80h_command_exec(struct task* task);
+int isr80h_command_system(struct task* task);
+int isr80h_command_get_args(struct task* task);
+int isr80h_command_exit(struct task* task);
+int isr80h_command_procinfo(struct task* task);
+int isr80h_command_kill(struct task* task);
+int isr80h_command_getpid(struct task* task);
+
+int isr80h_command_open(struct task* task);
+int isr80h_command_read(struct task* task);
+int isr80h_command_write(struct task* task);
+int isr80h_command_close(struct task* task);
+int isr80h_command_seek(struct task* task);
+int isr80h_command_fstat(struct task* task);
+int isr80h_command_stat(struct task* task);
+int isr80h_command_readdir(struct task* task);
+int isr80h_command_mkdir(struct task* task);
+int isr80h_command_unlink(struct task* task);
+int isr80h_command_chdir(struct task* task);
+int isr80h_command_getcwd(struct task* task);
 
 #endif

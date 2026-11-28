@@ -1,20 +1,15 @@
-#ifndef STATUS_H
-#define STATUS_H
+#ifndef PEACHOS_STATUS_H
+#define PEACHOS_STATUS_H
+
+/**
+ * @file status.h
+ * @brief Códigos de retorno do kernel. Os códigos de erro são a ABI
+ *        compartilhada em include/peachos/errno.h.
+ */
+
+#include "peachos/errno.h"
+#include "lib/strerror.h"
 
 #define PEACHOS_ALL_OK 0
-#define EIO 1
-#define EINVARG 2
-#define ENOMEM 3
-#define EBADPATH 4
-#define EFSNOTUS 5
-#define ERDONLY 6
-#define EUNIMP 7
-#define EISTKN 8
-#define EINFORMAT 9
-#define ENODEV 10
-#define ENOTDIR 11
-#define EEXIST 12
-#define EFATFULL 13
-#define ENOSPC 14
-#define ESEEK 15
+
 #endif
