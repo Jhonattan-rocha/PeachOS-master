@@ -432,12 +432,21 @@ static inline uint32_t fat_entry_cluster(const struct fat_dirent* e)
     return ((uint32_t)e->cluster_high << 16) | e->cluster_low;
 }
 
+/* Data: bits 15–9 ano desde 1980, 8–5 mês, 4–0 dia.
+ * Hora: bits 15–11 hora, 10–5 minuto, 4–0 segundos/2. */
+static void fat_datetime(const struct rtc_time* t, uint16_t* date, uint16_t* time)
+{
+    int year = t->year >= 1980 ? t->year - 1980 : 0;
+    *date = (uint16_t)((year << 9) | (t->month << 5) | t->day);
+    *time = (uint16_t)((t->hour << 11) | (t->minute << 5) | (t->second / 2));
+}
+
 static void fat_stamp(struct fat_dirent* e, bool created)
 {
     struct rtc_time now;
     rtc_read(&now);
     uint16_t date, time;
-    rtc_to_fat(&now, &date, &time);
+    fat_datetime(&now, &date, &time);
     e->mdate = date;
     e->mtime = time;
     e->adate = date;

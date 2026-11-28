@@ -1,0 +1,39 @@
+# Integração contínua: compila e roda TODOS os testes na mesma imagem Docker
+# usada no desenvolvimento (./peach). A toolchain é cacheada entre execuções;
+# só a primeira compila o GCC (~20 min nos runners do GitHub).
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Imagem da toolchain (com cache)
+        uses: docker/build-push-action@v6
+        with:
+          context: docker
+          tags: peachos-dev:latest
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build
+        run: ./peach build
+
+      - name: Testes unitários (ASan + UBSan)
+        run: ./peach test-unit
+
+      - name: Testes de integração (QEMU)
+        run: ./peach test-int
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: os.img
+          path: build/os.img

@@ -2,7 +2,6 @@
 #include "config.h"
 #include "kernel.h"
 #include "status.h"
-#include "console/console.h"
 #include "memory/heap/kheap.h"
 #include "lib/string.h"
 #include "disk/disk.h"

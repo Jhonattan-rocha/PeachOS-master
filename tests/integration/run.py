@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""
+Testes de integração do PeachOS: o sistema inteiro rodando no QEMU.
+
+Cada teste boota uma VM nova (sobre uma CÓPIA de build/os.img), conversa com
+o shell pela serial e confere a saída. Sem dependências além da biblioteca
+padrão do Python.
+
+    ./peach test-int                      # todos
+    python3 tests/integration/run.py -k crash   # só os que contêm "crash"
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from peachos_vm import PeachVM, VMError  # noqa: E402
+
+TESTS = []
+
+
+def test(fn):
+    TESTS.append(fn)
+    return fn
+
+
+def expect(condition: bool, message: str, output: str = "") -> None:
+    if not condition:
+        raise VMError(message + (f"\n--- saída ---\n{output}" if output else ""))
+
+
+def contains(output: str, *needles: str) -> None:
+    for needle in needles:
+        expect(needle in output, f"esperava encontrar {needle!r}", output)
+
+
+def mem_used_kib(vm: PeachVM) -> int:
+    out = vm.run("mem")
+    match = re.search(r"(\d+) KiB usados", out)
+    expect(match is not None, "saída inesperada do mem", out)
+    return int(match.group(1))
+
+
+# ---------------------------------------------------------------------------
+# Testes
+# ---------------------------------------------------------------------------
+
+@test
+def boot_e_prompt(vm: PeachVM) -> None:
+    contains(vm.output, "PeachOS 2.0.0", "[ok] disco 0: FAT16", "[ok] paginacao",
+             "Bem-vindo ao PeachOS", "0:/> ")
+
+
+@test
+def comandos_internos(vm: PeachVM) -> None:
+    contains(vm.run("help"), "Comandos internos", "mkdir dir...", "Ctrl+C")
+    expect(vm.run("echo ola   mundo").strip() == "ola mundo", "echo")
+    expect(vm.run('echo "com  aspas"').strip() == "com  aspas", "echo com aspas")
+    expect(vm.run("pwd").strip() == "0:/", "pwd")
+    contains(vm.run("naoexiste"), "comando nao encontrado")
+    contains(vm.run("lsx"), "comando nao encontrado")          # U02: nada de prefixo
+
+
+@test
+def ls_e_cat(vm: PeachVM) -> None:
+    contains(vm.run("ls"), "<DIR>     BIN", "<DIR>     DOCS")
+    contains(vm.run("ls 0:/BIN"), "SHELL.ELF", "HELLO.ELF", "BLANK.ELF", "CRASH.ELF")
+    contains(vm.run("cat DOCS/hello.txt"), "Ola do PeachOS!")
+    contains(vm.run("cat DOCS"), "e um diretorio")
+    contains(vm.run("cat nada.txt"), "nao encontrado")
+
+
+@test
+def programas_e_argumentos(vm: PeachVM) -> None:
+    out = vm.run('hello um "dois tres"')
+    contains(out, 'argv[0] = "hello"', 'argv[1] = "um"', 'argv[2] = "dois tres"',
+             "[hello terminou com codigo 2]")
+    expect(vm.run("status").strip() == "2", "status deveria ser 2")
+    contains(vm.run("0:/BIN/hello.elf"), 'argv[0] = "0:/BIN/hello.elf"')
+
+
+@test
+def mkdir_nao_quebra_o_sistema(vm: PeachVM) -> None:
+    """Regressão do bug F01: depois do mkdir, o ls voltava vazio."""
+    expect(vm.run("mkdir TESTE").strip() == "", "mkdir deveria ser silencioso")
+    for _ in range(3):
+        contains(vm.run("ls"), "BIN", "DOCS", "TESTE")
+    contains(vm.run("cat DOCS/hello.txt"), "Ola do PeachOS!")
+    contains(vm.run("mkdir TESTE"), "ja existe")                 # F08: sem duplicatas
+    contains(vm.run("mkdir teste"), "ja existe")
+    expect(vm.run("mkdir TESTE/SUB/").strip() == "", "mkdir em subpasta")
+    contains(vm.run("ls TESTE"), "SUB")
+
+
+@test
+def arquivos(vm: PeachVM) -> None:
+    vm.run("mkdir A")
+    vm.run("echo primeira linha > A/nota.txt")
+    vm.run("echo segunda >> A/nota.txt")
+    expect(vm.run("cat A/nota.txt") == "primeira linha\nsegunda\n", "conteúdo do arquivo")
+    vm.run("ls > A/lista.txt")
+    contains(vm.run("cat A/lista.txt"), "DOCS")
+    vm.run("touch A/vazio.txt")
+    out = vm.run("ls -l A")
+    expect(re.search(r"\d{4}-\d\d-\d\d \d\d:\d\d\s+0  vazio\.txt", out) is not None,
+           "ls -l com data e tamanho", out)
+    contains(vm.run("rm A"), "nao esta vazio")
+    for name in ("nota.txt", "lista.txt", "vazio.txt"):
+        expect(vm.run(f"rm A/{name}").strip() == "", f"rm {name}")
+    expect(vm.run("rm A").strip() == "", "rm de diretório vazio")
+    expect("A" not in vm.run("ls").split(), "A deveria ter sumido")
+
+
+@test
+def diretorio_atual(vm: PeachVM) -> None:
+    vm.run("mkdir X")
+    vm.run("mkdir X/Y")
+    vm.run("cd X/Y")
+    expect(vm.run("pwd").strip() == "0:/X/Y", "cd relativo")
+    vm.run("echo aqui > f.txt")
+    vm.run("cd ..")
+    expect(vm.run("pwd").strip() == "0:/X", "cd ..")
+    contains(vm.run("cat Y/f.txt"), "aqui")
+    contains(vm.run("cd naoexiste"), "nao encontrado")
+    contains(vm.run("cd 0:/DOCS/hello.txt"), "nao e um diretorio")
+    vm.run("cd /")
+    expect(vm.run("pwd").strip() == "0:/", "cd /")
+
+
+@test
+def isolamento_de_falhas(vm: PeachVM) -> None:
+    """Cada falha mata só o programa; o shell continua (bugs I01, I05, M04)."""
+    cases = {
+        "null": ("Page fault", "endereco 00000000", "codigo 142"),
+        "kernel": ("Page fault", "endereco 00100000", "codigo 142"),
+        "write": ("Page fault", "codigo 142"),
+        "div": ("Divisao por zero", "codigo 128"),
+        "priv": ("Protecao geral", "codigo 141"),
+        "int": ("Protecao geral", "codigo 141"),
+    }
+    for kind, needles in cases.items():
+        out = vm.run(f"crash {kind}")
+        contains(out, "encerrado:", *needles)
+        expect(vm.run("echo vivo").strip() == "vivo", f"shell morreu depois de crash {kind}")
+
+
+@test
+def multitarefa(vm: PeachVM) -> None:
+    contains(vm.run("blank X &"), "em segundo plano")
+    contains(vm.run("blank Y &"), "em segundo plano")
+    time.sleep(1.5)
+    ps = vm.run("ps")
+    expect(ps.count("blank.elf") == 2, "dois blank no ps", ps)
+    contains(vm.output, "[X 1]", "[Y 1]")
+    for pid in re.findall(r"^\s*(\d+)\s+0\s+\S+\s+\d+ K\s+blank\.elf", ps, re.M):
+        vm.run(f"kill {pid}")
+    expect("blank" not in vm.run("ps"), "blank deveria ter morrido")
+    contains(vm.run("kill 0"), "nao permitida")                  # o init não morre
+
+
+@test
+def ctrl_c(vm: PeachVM) -> None:
+    start = len(vm.output)
+    vm.send("blank\n")
+    vm.wait_for(r"\[blank 1\]", 10, start)
+    vm.send("\x03")
+    vm.wait_for(r"terminou com codigo 130", 10, start)
+    expect(vm.run("echo depois").strip() == "depois", "shell depois do Ctrl+C")
+
+
+@test
+def sleep_usa_o_timer(vm: PeachVM) -> None:
+    began = time.monotonic()
+    vm.run("sleep 1000")
+    elapsed = time.monotonic() - began
+    expect(0.9 <= elapsed < 5, f"sleep 1000 levou {elapsed:.2f}s")
+
+
+@test
+def exit_recria_o_shell(vm: PeachVM) -> None:
+    start = len(vm.output)
+    vm.send("exit\n")
+    vm.wait_for("Bem-vindo ao PeachOS", 10, start)
+    vm.wait_for(r"0:/> ", 10, start)
+    expect(vm.run("pwd").strip() == "0:/", "shell novo funcionando")
+
+
+@test
+def sem_vazamento_de_memoria(vm: PeachVM) -> None:
+    """U01/F03: o original vazava páginas a cada comando."""
+    vm.run("hello aquecimento")
+    before = mem_used_kib(vm)
+    for i in range(8):
+        vm.run(f"hello {i}")
+        vm.run("ls BIN")
+        vm.run(f"mkdir D{i}")
+        vm.run(f"echo {i} > D{i}/f.txt")
+        vm.run(f"cat D{i}/f.txt")
+        vm.run(f"rm D{i}/f.txt")
+        vm.run(f"rm D{i}")
+        vm.run("crash null")
+    after = mem_used_kib(vm)
+    expect(after == before, f"memória do kernel: {before} KiB antes, {after} KiB depois")
+
+
+@test
+def poweroff_e_disco_consistente(vm: PeachVM) -> None:
+    """O que o PeachOS grava é lido pelo Linux e passa no fsck."""
+    vm.run("mkdir SALVO")
+    vm.run("echo persistiu > SALVO/dado.txt")
+    code = vm.poweroff()
+    expect(code == 0, f"QEMU saiu com {code} (esperado 0 = ACPI poweroff)")
+
+    fsck = subprocess.run(["fsck.fat", "-n", str(vm.image)], capture_output=True, text=True)
+    expect(fsck.returncode == 0, "fsck.fat encontrou problemas", fsck.stdout + fsck.stderr)
+    env = {"MTOOLS_SKIP_CHECK": "1", "PATH": "/usr/bin:/bin"}
+    mtype = subprocess.run(["mtype", "-i", str(vm.image), "::/SALVO/dado.txt"],
+                           capture_output=True, text=True, env=env)
+    expect(mtype.stdout == "persistiu\n", "mtype leu outro conteúdo", mtype.stdout + mtype.stderr)
+
+
+# ---------------------------------------------------------------------------
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Testes de integração do PeachOS")
+    parser.add_argument("--image", type=Path, default=Path("build/os.img"))
+    parser.add_argument("-k", dest="filter", default="", help="roda só testes com este texto no nome")
+    args = parser.parse_args()
+
+    if not args.image.exists():
+        print(f"imagem {args.image} não encontrada; rode ./peach build", file=sys.stderr)
+        return 2
+
+    selected = [t for t in TESTS if args.filter in t.__name__]
+    print(f"Testes de integração (QEMU, {len(selected)} testes):")
+    failures = 0
+    for fn in selected:
+        began = time.monotonic()
+        vm = PeachVM(args.image)
+        try:
+            vm.boot()
+            fn(vm)
+            status = "ok"
+        except Exception as exc:   # noqa: BLE001 — qualquer erro reprova o teste
+            failures += 1
+            status = "FALHOU"
+            detail = str(exc) if isinstance(exc, VMError) else traceback.format_exc()
+        finally:
+            vm.close()
+        print(f"  {fn.__name__:<32} {status} ({time.monotonic() - began:.1f}s)")
+        if status != "ok":
+            print("    " + detail.replace("\n", "\n    "))
+
+    print(f"  {len(selected) - failures} de {len(selected)} passaram")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -57,10 +57,3 @@ void rtc_read(struct rtc_time* out)
     out->minute = minute;
     out->second = second;
 }
-
-void rtc_to_fat(const struct rtc_time* t, uint16_t* fat_date, uint16_t* fat_time)
-{
-    int year = t->year >= 1980 ? t->year - 1980 : 0;
-    *fat_date = (uint16_t)((year << 9) | (t->month << 5) | t->day);
-    *fat_time = (uint16_t)((t->hour << 11) | (t->minute << 5) | (t->second / 2));
-}

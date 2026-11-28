@@ -21,7 +21,4 @@ struct rtc_time
 /** Lê a data/hora atual do CMOS. */
 void rtc_read(struct rtc_time* out);
 
-/** Converte para os campos de data/hora do FAT (2 segundos de resolução). */
-void rtc_to_fat(const struct rtc_time* t, uint16_t* fat_date, uint16_t* fat_time);
-
 #endif

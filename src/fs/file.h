@@ -19,9 +19,11 @@
 #include "peachos/types.h"
 
 typedef unsigned int FILE_SEEK_MODE;
+#ifndef SEEK_SET   /* nos testes de host, o <stdio.h> já define (mesmos valores) */
 #define SEEK_SET PEACHOS_SEEK_SET
 #define SEEK_CUR PEACHOS_SEEK_CUR
 #define SEEK_END PEACHOS_SEEK_END
+#endif
 
 typedef unsigned int FILE_MODE;
 enum
