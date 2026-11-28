@@ -196,8 +196,10 @@ $(foreach p,$(PROGRAMS),$(eval $(call PROGRAM_RULES,$(p))))
 # -----------------------------------------------------------------------------
 # isa-debug-exit: o kernel pode encerrar o QEMU com um código (usado em panic
 # e nos testes). -no-reboot: um triple fault encerra em vez de reiniciar.
+# QEMU_EXTRA: flags adicionais, ex.: QEMU_EXTRA="-d int,cpu_reset -D build/qemu.log"
+QEMU_EXTRA ?=
 QEMU_FLAGS := -m 128M -drive file=$(OS_IMG),format=raw,if=ide,index=0 \
-              -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot
+              -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot $(QEMU_EXTRA)
 
 run: $(OS_IMG)
 	$(QEMU) $(QEMU_FLAGS) -display curses -serial file:$(BUILD)/serial.log
@@ -209,8 +211,11 @@ run-vnc: $(OS_IMG)
 	@echo "VNC em localhost:5900 (Ctrl+C aqui encerra)"
 	$(QEMU) $(QEMU_FLAGS) -display none -vnc 0.0.0.0:0 -serial stdio
 
+# A tela fica num VNC (localhost:5900) para você usar o sistema enquanto o
+# GDB ocupa o terminal.
 debug: $(OS_IMG)
-	$(QEMU) $(QEMU_FLAGS) -display none -serial file:$(BUILD)/serial.log -s -S & \
+	@echo "Tela do PeachOS: conecte um cliente VNC em localhost:5900"
+	$(QEMU) $(QEMU_FLAGS) -display none -vnc 0.0.0.0:0 -serial file:$(BUILD)/serial.log -s -S & \
 	$(GDB) -q -x tools/gdbinit $(KERNEL_ELF); kill %1 2>/dev/null || true
 
 # -----------------------------------------------------------------------------

@@ -1,0 +1,18 @@
+# GDB para o kernel do PeachOS (usado por `./peach debug` / `make debug`).
+# O QEMU foi iniciado com -s -S: servidor GDB na porta 1234, CPU parada.
+
+set architecture i386
+set disassembly-flavor intel
+set pagination off
+target remote localhost:1234
+
+# Pontos de parada úteis — descomente ou digite no prompt do GDB:
+#   break kernel_main
+#   break interrupt_handler
+#   break isr80h_handle_command
+#   break fat16_mkdir
+# Os programas de usuário têm símbolos em build/programs/<nome>.elf:
+#   add-symbol-file build/programs/shell.elf
+
+break kernel_main
+echo \n[peachos] GDB conectado. 'continue' para rodar até kernel_main.\n

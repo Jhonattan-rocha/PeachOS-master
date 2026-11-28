@@ -21,11 +21,12 @@ Uso: ./peach <comando> [args]
 Build e execução
   build          compila kernel, programas e a imagem de disco (build/os.img)
   run            executa no QEMU com a tela no terminal (curses)
-                 sair: Esc depois 2 → "quit" no monitor, ou Alt+2
   serial         executa só com o console serial no terminal
-                 sair: Ctrl+A depois X
+                 sair: digite `poweroff` no shell do PeachOS
+                 (ou, no run, Alt+2 e "quit"; no serial, Ctrl+A e depois X)
   vnc            executa com servidor VNC em localhost:5900
-  debug          QEMU pausado + GDB conectado com os símbolos do kernel
+  debug          QEMU pausado + GDB com os símbolos do kernel
+                 (a tela do sistema fica num VNC em localhost:5900)
 
 Qualidade
   test           testes unitários (host, ASan/UBSan) + integração (QEMU)
@@ -80,7 +81,7 @@ case "$cmd" in
     run)        in_container make -j"$JOBS" run ;;
     serial)     in_container make -j"$JOBS" run-serial ;;
     vnc)        DOCKER_EXTRA=(-p 127.0.0.1:5900:5900); in_container make -j"$JOBS" run-vnc ;;
-    debug)      in_container make -j"$JOBS" debug ;;
+    debug)      DOCKER_EXTRA=(-p 127.0.0.1:5900:5900); in_container make -j"$JOBS" debug ;;
     test)       in_container make -j"$JOBS" test ;;
     test-unit)  in_container make -j"$JOBS" test-unit ;;
     test-int)   in_container make -j"$JOBS" test-integration ;;
