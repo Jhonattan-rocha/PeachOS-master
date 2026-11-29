@@ -40,8 +40,22 @@ EXTRA_malloc := -I$(ROOT)/programs/stdlib/src \
 TESTS := heap string printf pparser elf fat16 malloc terminal
 BINS  := $(addprefix $(BUILD)/test_,$(TESTS))
 
+# -----------------------------------------------------------------------------
+# libpkg (programs/pkg/lib): o MESMO código do PeachOS, compilado contra a
+# libc do Linux (PEACHOS_HOST) e a camada POSIX. Sem renomear nada.
+# -----------------------------------------------------------------------------
+PKG_DIR    := $(ROOT)/programs/pkg
+PKG_LIB    := $(sort $(wildcard $(PKG_DIR)/lib/*.c)) $(PKG_DIR)/host/os_posix.c
+PKG_CFLAGS := -m32 -std=gnu11 -g -O1 -fno-omit-frame-pointer \
+              -fsanitize=address,undefined -fno-sanitize-recover=all \
+              -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers \
+              -DPEACHOS_HOST -I$(PKG_DIR)/lib -I$(ROOT)
+
+PKG_TESTS := pkg_version pkg_sha256 pkg_manifest pkg_archive pkg_db
+PKG_BINS  := $(addprefix $(BUILD)/test_,$(PKG_TESTS))
+
 .PHONY: all run clean
-all: $(BINS)
+all: $(BINS) $(PKG_BINS)
 
 define TEST_RULE
 $(BUILD)/test_$(1): test_$(1).c $$(SRC_$(1)) test.h stubs.h host_prefix.h
@@ -51,9 +65,17 @@ $(BUILD)/test_$(1): test_$(1).c $$(SRC_$(1)) test.h stubs.h host_prefix.h
 endef
 $(foreach t,$(TESTS),$(eval $(call TEST_RULE,$(t))))
 
-run: $(BINS)
+define PKG_TEST_RULE
+$(BUILD)/test_$(1): test_$(1).c $$(PKG_LIB) $$(wildcard $$(PKG_DIR)/lib/*.h) test.h
+	@mkdir -p $$(@D)
+	@printf '  %-7s %s\n' HOSTCC test_$(1)
+	@$$(CC) $$(PKG_CFLAGS) -o $$@ test_$(1).c $$(PKG_LIB) $$(LDFLAGS)
+endef
+$(foreach t,$(PKG_TESTS),$(eval $(call PKG_TEST_RULE,$(t))))
+
+run: $(BINS) $(PKG_BINS)
 	@echo "Testes unitários (host, ASan + UBSan):"
-	@fail=0; for t in $(BINS); do $$t || fail=1; done; exit $$fail
+	@fail=0; for t in $(BINS) $(PKG_BINS); do $$t || fail=1; done; exit $$fail
 
 clean:
 	rm -rf $(BUILD)

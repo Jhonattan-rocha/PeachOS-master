@@ -16,6 +16,10 @@ static inline int pl_isspace(int c)
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
 }
 static inline int pl_isprint(int c) { return c >= 0x20 && c < 0x7F; }
+static inline int pl_isxdigit(int c)
+{
+    return pl_isdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
 static inline int pl_toupper(int c) { return pl_islower(c) ? c - 'a' + 'A' : c; }
 static inline int pl_tolower(int c) { return pl_isupper(c) ? c - 'A' + 'a' : c; }
 

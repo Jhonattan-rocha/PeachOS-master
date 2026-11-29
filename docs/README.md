@@ -13,6 +13,7 @@ Leia na ordem; cada um assume os anteriores.
 | 5 | [**Syscalls**](conceitos/05-syscalls.md) | uma chamada `open` seguida byte a byte, `copy_to_user`, como criar uma syscall |
 | 6 | [Sistema de arquivos](conceitos/06-sistema-de-arquivos.md) | VFS, caminhos, FAT16 por dentro, cache de disco |
 | 7 | [Programas](conceitos/07-programas.md) | ELF, `crt0`, libpeach, como escrever um programa novo |
+| 8 | [Pacotes](conceitos/08-pacotes.md) | formato `.pkg`, `.PKGINFO`, `.FILES`, versões, banco de instalados, `libpkg` |
 
 ## Bugs
 

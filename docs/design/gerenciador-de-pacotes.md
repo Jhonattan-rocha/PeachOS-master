@@ -266,7 +266,7 @@ devolver um nome longo, e a struct antiga tinha 13 bytes.
 |---|---|---|
 | **2a** | ABI v1 congelada: nomes e caminhos de 256, `SYS_UNAME` (P2) ✅ | D10 |
 | **2b** | nomes longos no FAT16 (P1) ✅ | — |
-| **2c** | `libpkg`: manifest, version, archive, sha256, db; testes no host | D1–D4, D6, D7 |
+| **2c** | `libpkg`: manifest, version, archive, sha256, db; testes no host ✅ | D1–D4, D6, D7 |
 | **2d** | `mkpkg.py`; `pkg` no host; imagem montada pelo `pkg --root` | D5, D9 |
 | **2e** | `pkg` no PeachOS: `install ARQUIVO`, `remove`, `list`, `info`, `files`, `owns`, `verify` | D8 (sem diário) |
 | **3** | disco de repositório, índice, `update`/`install NOME`/`upgrade`, dependências, diário | D7 (índice), D8 |

@@ -96,6 +96,7 @@ CRT0       := $(BUILD)/programs/stdlib/src/start.asm.o
 USER_LD    := programs/user.ld
 
 # Todo diretório em programs/ (exceto stdlib) é um programa: programs/NOME/**.c
+# (subpastas host/ guardam código só para o Linux e ficam de fora)
 PROGRAMS     := $(sort $(filter-out stdlib,$(notdir $(patsubst %/,%,$(wildcard programs/*/)))))
 PROGRAM_ELFS := $(foreach p,$(PROGRAMS),$(BUILD)/programs/$(p).elf)
 # Cópias sem informação de debug vão para o disco; as completas ficam para o GDB.
@@ -121,10 +122,20 @@ programs: $(PROGRAM_ELFS)
 
 image: $(OS_IMG)
 
-$(OS_IMG): $(BOOT_BIN) $(KERNEL_BIN) $(PROGRAM_BINS) $(ROOTFS_FILES) tools/mkimage.py
+# Pacote de exemplo em 0:/PKGS (para o `pkg info`/`verify` e os testes).
+EXAMPLE_PKG := $(BUILD)/pkgs/hello-1.0.0-1.pkg
+
+$(EXAMPLE_PKG): $(BUILD)/strip/hello.elf tools/mkpkg.py
+	$(call say,MKPKG,$@)
+	$(Q)$(PYTHON) tools/mkpkg.py --name hello --version 1.0.0-1 \
+	    --description "Mostra os argumentos recebidos" --license GPL-2.0 \
+	    --file BIN/hello.elf=$< -o $@
+
+$(OS_IMG): $(BOOT_BIN) $(KERNEL_BIN) $(PROGRAM_BINS) $(ROOTFS_FILES) $(EXAMPLE_PKG) tools/mkimage.py
 	$(call say,IMAGE,$@)
 	$(Q)$(PYTHON) tools/mkimage.py --boot $(BOOT_BIN) --kernel $(KERNEL_BIN) \
-	    --rootfs rootfs --programs $(PROGRAM_BINS) --output $@
+	    --rootfs rootfs --programs $(PROGRAM_BINS) \
+	    --add PKGS/hello-1.0.0-1.pkg=$(EXAMPLE_PKG) --output $@
 
 $(BUILD)/strip/%.elf: $(BUILD)/programs/%.elf
 	$(call say,STRIP,$@)
@@ -184,7 +195,7 @@ $(LIBC): $(LIBC_OBJ)
 
 # Um bloco de regras por programa (programs/NOME → build/programs/NOME.elf)
 define PROGRAM_RULES
-$(1)_OBJ := $$(patsubst programs/%.c,$(BUILD)/programs/%.o,$$(sort $$(shell find programs/$(1) -name '*.c')))
+$(1)_OBJ := $$(patsubst programs/%.c,$(BUILD)/programs/%.o,$$(sort $$(shell find programs/$(1) -name '*.c' ! -path '*/host/*')))
 $(BUILD)/programs/$(1).elf: $$($(1)_OBJ) $(CRT0) $(LIBC) $(USER_LD)
 	$$(call say,LD,$$@)
 	$$(Q)$$(CC) $$(LDFLAGS) -T $(USER_LD) -o $$@ $(CRT0) $$($(1)_OBJ) $(LIBC) -lgcc

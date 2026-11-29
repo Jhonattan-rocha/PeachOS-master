@@ -37,9 +37,10 @@ O desenho completo, com as decisões que precisam valer por muito tempo
 - ✅ **2b — Nomes longos (VFAT) no FAT16**: ler e criar nomes além do 8.3
   (espaços, caixa mista, UTF-8), com apelido 8.3 e checksum; `mkdir`,
   `rename` e `rm` cuidam das entradas LFN.
-- ⬜ **2c — `libpkg`**: manifesto `.PKGINFO`, comparação de versões, leitor de
+- ✅ **2c — `libpkg`**: manifesto `.PKGINFO`, comparação de versões, leitor de
   tar, SHA-256 e banco de instalados, compilando para o PeachOS e para o
-  Linux (testes no host).
+  Linux (testes no host). Comando `pkg info|verify|list|vercmp` e
+  `tools/mkpkg.py`. Formatos em [08-pacotes](conceitos/08-pacotes.md).
 - ⬜ **2d — `mkpkg.py` e imagem montada pelo `pkg --root`**: o sistema base
   vira pacote desde o primeiro boot.
 - ⬜ **2e — `pkg` no PeachOS**: `install ARQUIVO`, `remove`, `list`, `info`,
@@ -63,6 +64,27 @@ O desenho completo, com as decisões que precisam valer por muito tempo
 - ⬜ **TFTP**: o QEMU já traz um servidor TFTP (`-netdev user,tftp=...`), então
   `pkg update` baixa o repositório do host.
 - ⬜ (futuro) **TCP + HTTP**.
+
+## Etapa 5 — Rodar software de verdade
+
+Instalar uma aplicação complexa exige, além da rede, que ela **rode**:
+programas do Linux não rodam aqui (as syscalls são outras), então cada
+programa precisa ser portado e compilado para o PeachOS.
+
+- ⬜ **Estado da FPU/SSE na troca de tarefa** (`fxsave`/`fxrstor`): hoje o
+  kernel não salva os registradores de ponto flutuante; o primeiro programa
+  com `float` corromperia os outros. Pequeno e urgente antes de portar
+  qualquer coisa.
+- ⬜ **Relógio**: `time`/`gettimeofday` (o RTC já existe no kernel).
+- ⬜ **`fork`/`exec`/`waitpid`, pipes (`|`) e sinais** (`kill` com sinal,
+  `SIGINT` em vez de matar direto).
+- ⬜ **`termios`**: modos do terminal (canônico/cru, eco), para editores.
+- ⬜ **`mmap`** de memória anônima.
+- ⬜ **libc de verdade**: portar newlib (ou musl) sobre as syscalls do
+  PeachOS e montar um `i686-peachos-gcc` no Docker.
+- ⬜ **Primeiros portes**: um interpretador (Lua), um editor de texto.
+- ⬜ (longo prazo) **TCP + HTTP** com índice assinado para baixar da
+  internet; TLS depois.
 
 ## Robustez do kernel (ao longo do caminho)
 

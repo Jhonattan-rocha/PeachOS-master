@@ -12,6 +12,7 @@ static inline int isspace(int c) { return pl_isspace(c); }
 static inline int isupper(int c) { return pl_isupper(c); }
 static inline int islower(int c) { return pl_islower(c); }
 static inline int isprint(int c) { return pl_isprint(c); }
+static inline int isxdigit(int c) { return pl_isxdigit(c); }
 static inline int toupper(int c) { return pl_toupper(c); }
 static inline int tolower(int c) { return pl_tolower(c); }
 

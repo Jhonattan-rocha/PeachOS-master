@@ -293,6 +293,20 @@ def selftest_arquivos(vm: PeachVM) -> None:
 
 
 @test
+def pkg_le_pacotes(vm: PeachVM) -> None:
+    """libpkg dentro do PeachOS: o pacote gerado pelo mkpkg.py (Python) é lido
+    e conferido (SHA-256) pelo código C, através do FAT16 e das syscalls."""
+    pkg = "0:/PKGS/hello-1.0.0-1.pkg"
+    expect(vm.run("pkg vercmp 1.0rc1 1.0").strip() == "-1", "vercmp")
+    contains(vm.run(f"pkg info {pkg}", timeout=30), "Nome          hello", "Versao        1.0.0-1",
+             "BIN/hello.elf")
+    contains(vm.run(f"pkg verify {pkg}", timeout=30), ": ok")
+    contains(vm.run("pkg list"), "nenhum pacote instalado")
+    vm.run("echo lixo > ruim.pkg")
+    contains(vm.run("pkg verify ruim.pkg"), "formato invalido", "codigo 1")
+
+
+@test
 def poweroff_e_disco_consistente(vm: PeachVM) -> None:
     """O que o PeachOS grava é lido pelo Linux e passa no fsck."""
     vm.run("mkdir SALVO")

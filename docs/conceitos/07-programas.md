@@ -210,3 +210,4 @@ shell. O GDB para no `main` do programa, mostrando o código-fonte.
 | `blank` | demonstração de multitarefa (do curso): `blank A &`, `blank B &`, `ps`, `kill` |
 | `crash` | provoca falhas de propósito para ver o isolamento: `null`, `kernel`, `write`, `div`, `priv`, `int` |
 | `selftest` | testes que rodam dentro do PeachOS (`selftest malloc`); usado pelos testes de integração |
+| `pkg` | gerenciador de pacotes (`pkg info`, `verify`, `list`, `vercmp`); veja [pacotes](08-pacotes.md) |
