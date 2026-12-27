@@ -1,0 +1,6 @@
+# Receita do pacote frase-dados: os proverbios que o programa frase mostra.
+name = frase-dados
+version = 1.0.0-1
+description = Proverbios populares para o programa frase
+license = dominio-publico
+tree = files

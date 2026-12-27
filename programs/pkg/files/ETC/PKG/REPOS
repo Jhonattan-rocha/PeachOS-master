@@ -1,0 +1,7 @@
+# Repositorios do pkg (formato: docs/conceitos/08-pacotes.md).
+#
+# Cada secao e um repositorio. Quando dois tem o mesmo pacote, vale o
+# primeiro. Por enquanto a origem e um diretorio, num disco local; depois de
+# mudar, rode 'pkg update'.
+[base]
+origin = 1:/REPO

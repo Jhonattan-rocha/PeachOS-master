@@ -29,7 +29,7 @@ enum pkg_error
     PKG_EIO = -2,           /* erro de leitura/escrita                    */
     PKG_ENOENT = -3,        /* não encontrado                             */
     PKG_EFORMAT = -4,       /* arquivo malformado                         */
-    PKG_EUNSUPPORTED = -5,  /* versão de formato mais nova que a nossa    */
+    PKG_EUNSUPPORTED = -5,  /* formato mais novo que o nosso, origem nova */
     PKG_EINVAL = -6,        /* argumento ou valor inválido                */
     PKG_ECHECKSUM = -7,     /* SHA-256 não confere                        */
     PKG_EEXIST = -8,        /* já existe                                  */

@@ -1,0 +1,8 @@
+# Receita do pacote frase (formato: docs/conceitos/08-pacotes.md).
+# O build acrescenta BIN/frase.elf e preenche arch e abi. Fica so no
+# repositorio (fora do IMAGE_SET do Makefile): `pkg install frase`.
+name = frase
+version = 1.0.0-1
+description = Mostra um proverbio ao acaso
+license = GPL-2.0
+depend = frase-dados

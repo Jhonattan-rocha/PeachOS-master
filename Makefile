@@ -126,23 +126,32 @@ programs: $(PROGRAM_ELFS)
 image: $(OS_IMG) $(DISK1_IMG)
 
 # -----------------------------------------------------------------------------
-# Pacotes e a raiz do disco (decisões D5 e D9)
+# Pacotes, o repositório e a raiz do disco (decisões D5, D9 e D11)
 # -----------------------------------------------------------------------------
-# Cada programa vira um pacote a partir da receita programs/NOME/package.info;
-# o sistema base (diretórios e 0:/DOCS) vem de packages/base/. A raiz do disco
-# é montada pelo PRÓPRIO pkg, compilado para o Linux e rodando com --root:
-# o que vai para a imagem é exatamente o que o pkg do PeachOS gravaria.
+# Cada programa vira um pacote a partir da receita programs/NOME/package.info
+# (mais os arquivos de programs/NOME/files/, se houver); cada pasta de
+# packages/ é um pacote sem código (o base, dados...).
+#
+# Todos vão para o repositório (build/repo → 1:/REPO). Só os de IMAGE_SET vêm
+# instalados no disco 0: a raiz é montada pelo PRÓPRIO pkg, compilado para o
+# Linux e rodando com --root, então o que vai para a imagem é exatamente o
+# que o pkg do PeachOS gravaria. O resto se instala com `pkg install NOME`.
+IMAGE_SET    := base shell pkg hello blank crash selftest
+
 HOSTCC       ?= gcc
 HOST_PKG     := $(BUILD)/host/pkg
 HOST_PKG_SRC := programs/pkg/pkg.c $(sort $(wildcard programs/pkg/lib/*.c)) \
                 programs/pkg/host/os_posix.c
 
-PKG_OUT      := $(BUILD)/pkgs
-PROGRAM_PKGS := $(foreach p,$(PROGRAMS),$(PKG_OUT)/$(p).pkg)
-BASE_PKG     := $(PKG_OUT)/base.pkg
-BASE_FILES   := $(shell find packages/base -type f 2>/dev/null)
-ALL_PKGS     := $(BASE_PKG) $(PROGRAM_PKGS)
+PKG_OUT       := $(BUILD)/pkgs
+PROGRAM_PKGS  := $(foreach p,$(PROGRAMS),$(PKG_OUT)/$(p).pkg)
+DATA_PACKAGES := $(sort $(notdir $(patsubst %/,%,$(wildcard packages/*/))))
+DATA_PKGS     := $(foreach p,$(DATA_PACKAGES),$(PKG_OUT)/$(p).pkg)
+ALL_PKGS      := $(DATA_PKGS) $(PROGRAM_PKGS)
+IMAGE_PKGS    := $(foreach p,$(IMAGE_SET),$(PKG_OUT)/$(p).pkg)
 
+REPO_DIR     := $(BUILD)/repo
+REPO_STAMP   := $(BUILD)/repo.stamp
 ROOT_DIR     := $(BUILD)/root
 ROOT_STAMP   := $(BUILD)/root.stamp
 
@@ -159,13 +168,25 @@ $(PKG_OUT)/%.pkg: $(BUILD)/strip/%.elf programs/%/package.info tools/mkpkg.py
 	$(call say,MKPKG,$@)
 	$(Q)$(PYTHON) tools/mkpkg.py --info programs/$*/package.info --file BIN/$*.elf=$< -o $@
 
-$(BASE_PKG): $(BASE_FILES) tools/mkpkg.py
-	$(call say,MKPKG,$@)
-	$(Q)$(PYTHON) tools/mkpkg.py --info packages/base/package.info -o $@
+# Os arquivos extras de cada programa (programs/NOME/files/) e de cada pacote
+# de packages/ também são dependências do pacote.
+$(foreach p,$(PROGRAMS),$(eval $(PKG_OUT)/$(p).pkg: $(shell find programs/$(p)/files -type f 2>/dev/null)))
 
-$(ROOT_STAMP): $(HOST_PKG) $(ALL_PKGS) tools/mkroot.py
+define DATA_PKG_RULES
+$(PKG_OUT)/$(1).pkg: $$(shell find packages/$(1) -type f) tools/mkpkg.py
+	$$(call say,MKPKG,$$@)
+	$$(Q)$$(PYTHON) tools/mkpkg.py --info packages/$(1)/package.info -o $$@
+endef
+$(foreach p,$(DATA_PACKAGES),$(eval $(call DATA_PKG_RULES,$(p))))
+
+$(REPO_STAMP): $(ALL_PKGS) tools/mkrepo.py
+	$(call say,MKREPO,$(REPO_DIR))
+	$(Q)$(PYTHON) tools/mkrepo.py --name base --output $(REPO_DIR) $(ALL_PKGS)
+	$(Q)touch $@
+
+$(ROOT_STAMP): $(HOST_PKG) $(IMAGE_PKGS) tools/mkroot.py
 	$(call say,MKROOT,$(ROOT_DIR))
-	$(Q)$(PYTHON) tools/mkroot.py --pkg $(HOST_PKG) --root $(ROOT_DIR) $(ALL_PKGS)
+	$(Q)$(PYTHON) tools/mkroot.py --pkg $(HOST_PKG) --root $(ROOT_DIR) $(IMAGE_PKGS)
 	$(Q)touch $@
 
 packages: $(ALL_PKGS)
@@ -175,12 +196,12 @@ $(OS_IMG): $(BOOT_BIN) $(KERNEL_BIN) $(ROOT_STAMP) tools/mkimage.py
 	$(Q)$(PYTHON) tools/mkimage.py --boot $(BOOT_BIN) --kernel $(KERNEL_BIN) \
 	    --tree $(ROOT_DIR) --output $@
 
-# O segundo disco (1:/, primário escravo): por enquanto, uma cópia dos pacotes
-# em 1:/PKGS. Na etapa 3 vira o disco do repositório.
-$(DISK1_IMG): $(ROOT_STAMP) tools/mkimage.py
+# O segundo disco (1:/, primário escravo) é o repositório: 1:/REPO, a origem
+# do [base] em ETC/PKG/REPOS.
+$(DISK1_IMG): $(REPO_STAMP) tools/mkimage.py
 	$(call say,IMAGE,$@)
 	$(Q)$(PYTHON) tools/mkimage.py --label DADOS --size 16 --volume-id D1050001 \
-	    --tree PKGS=$(ROOT_DIR)/VAR/CACHE/PKG --output $@
+	    --tree REPO=$(REPO_DIR) --output $@
 
 $(BUILD)/strip/%.elf: $(BUILD)/programs/%.elf
 	$(call say,STRIP,$@)

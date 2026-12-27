@@ -12,7 +12,7 @@ const char* pkg_strerror(int error)
     case PKG_EIO:          return "erro de leitura/escrita";
     case PKG_ENOENT:       return "nao encontrado";
     case PKG_EFORMAT:      return "formato invalido";
-    case PKG_EUNSUPPORTED: return "formato mais novo que este pkg";
+    case PKG_EUNSUPPORTED: return "nao suportado";
     case PKG_EINVAL:       return "valor invalido";
     case PKG_ECHECKSUM:    return "checksum nao confere";
     case PKG_EEXIST:       return "ja existe";

@@ -353,14 +353,14 @@ def segundo_disco(vm: PeachVM) -> None:
     contains(vm.output, '[ok] disco 0: FAT16 "PEACHOS", 32 MiB (primario, mestre)',
              '[ok] disco 1: FAT16 "DADOS", 16 MiB (primario, escravo)')
     contains(vm.run("disks"), "0:/", "PEACHOS", "1:/", "DADOS", "primario, escravo", "QEMU HARDDISK")
-    contains(vm.run("ls 1:/PKGS"), "hello-2.0.0-1.pkg", "shell-2.0.0-1.pkg")
+    contains(vm.run("ls 1:/REPO"), "INDEX", "hello-2.0.0-1.pkg", "frase-1.0.0-1.pkg")
 
     vm.run("echo no disco um > 1:/nota.txt")
     vm.run("echo no disco zero > 0:/nota.txt")
     contains(vm.run("cat 1:/nota.txt"), "no disco um")
     contains(vm.run("cat 0:/nota.txt"), "no disco zero")
-    vm.run("cd 1:/PKGS")
-    expect(vm.run("pwd").strip() == "1:/PKGS", "cd para o disco 1")
+    vm.run("cd 1:/REPO")
+    expect(vm.run("pwd").strip() == "1:/REPO", "cd para o disco 1")
     contains(vm.run("mv 1:/nota.txt 0:/movida.txt"), "discos diferentes")
     vm.run("cp 1:/nota.txt 0:/copia.txt")
     contains(vm.run("cat 0:/copia.txt"), "no disco um")
@@ -368,7 +368,7 @@ def segundo_disco(vm: PeachVM) -> None:
     # Instalar a partir do outro disco: o pacote vem do 1:/, o diário e os
     # arquivos ficam no 0:/.
     contains(vm.run("pkg remove hello", timeout=30), "removido")
-    contains(vm.run("pkg install 1:/PKGS/hello-2.0.0-1.pkg", timeout=60), "hello 2.0.0-1 instalado")
+    contains(vm.run("pkg install 1:/REPO/hello-2.0.0-1.pkg", timeout=60), "hello 2.0.0-1 instalado")
     contains(vm.run("hello"), "Ola do PeachOS")
 
     desliga_e_confere_disco(vm)
@@ -386,7 +386,7 @@ def disco_no_secundario_escravo(vm: PeachVM) -> None:
     ordem em que os discos aparecem."""
     contains(vm.output, '[ok] disco 1: FAT16 "DADOS", 16 MiB (secundario, escravo)')
     expect("disco 2" not in vm.output, "o CD-ROM não pode virar disco", vm.output)
-    contains(vm.run("ls 1:/PKGS"), "hello-2.0.0-1.pkg")
+    contains(vm.run("ls 1:/REPO"), "hello-2.0.0-1.pkg")
 
 
 def disco_zerado(path: Path) -> None:
@@ -427,6 +427,8 @@ def pkg_sistema_instalado(vm: PeachVM) -> None:
     contains(vm.run("pkg info shell", timeout=30), "Essencial     sim")
     contains(vm.run("pkg check", timeout=60), "tudo certo")
     expect(vm.run("pkg vercmp 1.0rc1 1.0").strip() == "-1", "vercmp")
+    # Sem o disco do repositório (esta VM só tem o 0:/), o update explica.
+    contains(vm.run("pkg update", timeout=30), "nao foi possivel abrir 1:/REPO/INDEX", "codigo 1")
 
     # Um executável alterado é denunciado pelo SHA-256.
     vm.run("echo estragado > 0:/BIN/blank.elf")
@@ -454,6 +456,42 @@ def pkg_remove_e_reinstala(vm: PeachVM) -> None:
     vm.run("echo lixo > ruim.pkg")
     contains(vm.run("pkg verify ruim.pkg"), "formato invalido", "codigo 1")
     desliga_e_confere_disco(vm)
+
+
+@test(disks={1: "disk1.img"})
+def repositorio(vm: PeachVM) -> None:
+    """O repositório no 1:/REPO: update, search, e `pkg install frase`
+    instalando a dependência (frase-dados) antes, com o SHA-256 conferido
+    contra o índice. frase e frase-dados não vêm na imagem."""
+    contains(vm.run("frase"), "comando nao encontrado")
+    contains(vm.run("pkg install frase", timeout=30), "rode 'pkg update'", "codigo 1")
+    contains(vm.run("pkg update", timeout=60), "base: 9 pacote(s) em 1:/REPO")
+    contains(vm.run("pkg search frase", timeout=30), "base/frase 1.0.0-1", "base/frase-dados 1.0.0-1")
+    contains(vm.run("pkg info frase", timeout=30), "Depende de    frase-dados", "Instalado     nao")
+
+    out = vm.run("pkg install frase", timeout=120)
+    contains(out, "plano: frase-dados 1.0.0-1, frase 1.0.0-1", "frase-dados 1.0.0-1 instalado",
+             "frase 1.0.0-1 instalado")
+    expect(out.index("frase-dados 1.0.0-1 instalado") < out.index("frase 1.0.0-1 instalado"),
+           "a dependência é instalada antes", out)
+    contains(vm.run("frase 0"), "Agua mole em pedra dura, tanto bate ate que fura.")
+    contains(vm.run("frase 3"), "Devagar se vai ao longe.")
+    contains(vm.run("pkg search frase", timeout=30), "frase 1.0.0-1 [instalado]")
+    contains(vm.run("pkg install frase", timeout=30), "ja esta instalado", "codigo 1")
+    contains(vm.run("pkg remove frase-dados", timeout=30), "necessario para: frase", "codigo 1")
+
+    # Removido e instalado de novo: vem do cache (VAR/CACHE/PKG), sem baixar.
+    contains(vm.run("pkg remove frase", timeout=30), "removido")
+    out = vm.run("pkg install frase", timeout=120)
+    contains(out, "frase 1.0.0-1 instalado")
+    expect("baixando" not in out, "o pacote no cache deveria ser usado", out)
+
+    contains(vm.run("pkg remove frase", timeout=30), "removido")
+    contains(vm.run("pkg remove frase-dados", timeout=30), "removido")
+    contains(vm.run("frase"), "comando nao encontrado")
+    contains(vm.run("pkg check", timeout=60), "tudo certo")
+    desliga_e_confere_disco(vm)
+    fsck_ok(vm.disks[1])
 
 
 @test

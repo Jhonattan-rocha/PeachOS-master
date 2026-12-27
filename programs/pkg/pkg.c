@@ -12,6 +12,8 @@
 #include "lib/pkg.h"
 #include "lib/db.h"
 #include "lib/package.h"
+#include "lib/repo.h"
+#include "lib/sync.h"
 #include "lib/transaction.h"
 #include "lib/version.h"
 #include "peachos/syscall.h"   /* PEACHOS_ABI_VERSION */
@@ -31,9 +33,12 @@ static int usage(void)
 {
     printf("uso: pkg [--root DIR] COMANDO [argumentos]\n"
            "\n"
-           "  install ARQUIVO.pkg [--force]  instala um pacote\n"
+           "  update                         atualiza os indices dos repositorios\n"
+           "  install NOME|ARQUIVO.pkg...    instala (de um repositorio, com as\n"
+           "                                 dependencias, ou de um arquivo)\n"
            "  remove NOME [--force]          remove um pacote instalado\n"
            "  list                           lista os pacotes instalados\n"
+           "  search [TEXTO]                 procura nos repositorios\n"
            "  info NOME|ARQUIVO.pkg          mostra o manifesto\n"
            "  files NOME                     arquivos de um pacote instalado\n"
            "  owns CAMINHO                   qual pacote instalou o arquivo\n"
@@ -144,13 +149,41 @@ static bool looks_like_file(const char* arg)
     return !pkg_name_valid(arg) || strchr(arg, '/') || strchr(arg, ':');
 }
 
+/* info de um pacote que não está instalado: o que o repositório diz. */
+static int info_available(struct pkg_db* db, const char* name)
+{
+    struct pkg_sync sync;
+    int res = pkg_sync_load(db, &sync);
+    const struct pkg_sync_entry* e = res == PKG_OK ? pkg_sync_find(&sync, name) : NULL;
+    if (!e)
+    {
+        if (res == PKG_OK)
+        {
+            pkg_sync_free(&sync);
+        }
+        return report(pkg_fail(PKG_ENOENT, "'%s' nao esta instalado nem em nenhum repositorio", name));
+    }
+    print_manifest(&e->m);
+    printf("Repositorio   %s (%s, %u bytes)\n", sync.repos.items[e->repo].name, e->file, (unsigned)e->size);
+    printf("Instalado     nao (pkg install %s)\n", name);
+    pkg_sync_free(&sync);
+    return 0;
+}
+
 static int info_installed(const char* name)
 {
     struct pkg_db db;
     struct pkg_manifest m;
     struct pkg_filelist files;
     int res = open_db(&db, false);
-    if (res == PKG_OK) res = pkg_db_get(&db, name, &m);
+    if (res == PKG_OK)
+    {
+        res = pkg_db_get(&db, name, &m);
+        if (res == PKG_ENOENT)
+        {
+            return info_available(&db, name);
+        }
+    }
     if (res != PKG_OK)
     {
         return report(res);
@@ -288,9 +321,27 @@ static int cmd_list(int argc, char** argv)
     return 0;
 }
 
+static int install_file(struct pkg_db* db, const char* path, const struct pkg_options* opts)
+{
+    int res = pkg_install(db, path, opts);
+    if (res != PKG_OK)
+    {
+        return res;
+    }
+    struct pkg_package pkg;
+    if (pkg_package_open(path, &pkg) == PKG_OK)
+    {
+        printf("%s %s instalado\n", pkg.manifest.name, pkg.manifest.version);
+        pkg_package_close(&pkg);
+    }
+    return PKG_OK;
+}
+
+/* pkg install frase 0:/TMP/meu.pkg: nomes vêm dos repositórios (com as
+ * dependências), caminhos são arquivos. Para no primeiro erro. */
 static int cmd_install(int argc, char** argv)
 {
-    if (argc != 1)
+    if (argc < 1)
     {
         return usage();
     }
@@ -298,16 +349,89 @@ static int cmd_install(int argc, char** argv)
     struct pkg_options opts = system_options();
     opts.interrupt_after = interrupt_after;
     int res = pkg_db_open(&db, root, true);
-    if (res == PKG_OK) res = pkg_install(&db, argv[0], &opts);
+    for (int i = 0; res == PKG_OK && i < argc; i++)
+    {
+        res = looks_like_file(argv[i]) ? install_file(&db, argv[i], &opts)
+                                       : pkg_sync_install(&db, argv[i], &opts);
+    }
+    return res == PKG_OK ? 0 : report(res);
+}
+
+static int cmd_update(int argc, char** argv)
+{
+    if (argc != 0)
+    {
+        return usage();
+    }
+    struct pkg_db db;
+    struct pkg_options opts = system_options();
+    int res = pkg_db_open(&db, root, true);
+    if (res == PKG_OK) res = pkg_update(&db, &opts);
+    return res == PKG_OK ? 0 : report(res);
+}
+
+static bool contains_text(const char* haystack, const char* needle)
+{
+    size_t n = strlen(needle);
+    for (; *haystack; haystack++)
+    {
+        if (strncasecmp(haystack, needle, n) == 0)
+        {
+            return true;
+        }
+    }
+    return n == 0;
+}
+
+/* Pacotes dos repositórios cujo nome ou descrição contém o texto. */
+static int cmd_search(int argc, char** argv)
+{
+    if (argc > 1)
+    {
+        return usage();
+    }
+    const char* text = argc ? argv[0] : "";
+    struct pkg_db db;
+    struct pkg_sync sync;
+    int res = open_db(&db, true);
+    if (res == PKG_OK) res = pkg_sync_load(&db, &sync);
     if (res != PKG_OK)
     {
         return report(res);
     }
-    struct pkg_package pkg;
-    if (pkg_package_open(argv[0], &pkg) == PKG_OK)
+    int found = 0;
+    for (int i = 0; i < sync.count; i++)
     {
-        printf("%s %s instalado\n", pkg.manifest.name, pkg.manifest.version);
-        pkg_package_close(&pkg);
+        const struct pkg_manifest* m = &sync.items[i].m;
+        if (!contains_text(m->name, text) && !contains_text(m->description, text))
+        {
+            continue;
+        }
+        struct pkg_manifest local;
+        const char* mark = "";
+        char marker[PKG_VERSION_MAX + 24] = "";
+        if (pkg_db_get(&db, m->name, &local) == PKG_OK)
+        {
+            if (strcmp(local.version, m->version) == 0)
+            {
+                mark = " [instalado]";
+            }
+            else
+            {
+                snprintf(marker, sizeof(marker), " [instalado: %s]", local.version);
+                mark = marker;
+            }
+            pkg_manifest_free(&local);
+        }
+        printf("%s/%s %s%s\n    %s\n", sync.repos.items[sync.items[i].repo].name, m->name, m->version,
+               mark, m->description);
+        found++;
+    }
+    pkg_sync_free(&sync);
+    if (!found)
+    {
+        printf("nada encontrado\n");
+        return 1;
     }
     return 0;
 }
@@ -506,7 +630,8 @@ struct command
 static const struct command commands[] = {
     { "install", cmd_install }, { "remove", cmd_remove }, { "list", cmd_list },
     { "info", cmd_info },       { "files", cmd_files },   { "owns", cmd_owns },
-    { "check", cmd_check },     { "verify", cmd_verify },
+    { "check", cmd_check },     { "verify", cmd_verify }, { "update", cmd_update },
+    { "search", cmd_search },
 };
 
 int main(int argc, char** argv)

@@ -5,3 +5,7 @@ version = 2.0.0-1
 description = Gerenciador de pacotes
 license = GPL-2.0
 essential = yes
+backup = ETC/PKG/REPOS
+
+# ETC/PKG/REPOS (de files/): configuração, preservada se o usuário mudar
+tree = files
