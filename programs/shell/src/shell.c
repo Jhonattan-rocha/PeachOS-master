@@ -476,6 +476,23 @@ static int cmd_uname(struct command* cmd)
     return 0;
 }
 
+static int cmd_disks(struct command* cmd)
+{
+    static const char* const where[] = {
+        "primario, mestre", "primario, escravo", "secundario, mestre", "secundario, escravo",
+    };
+    dprintf(cmd->out, "DISCO  TAMANHO  SISTEMA  ROTULO      POSICAO              MODELO\n");
+    struct peachos_diskinfo info;
+    for (int i = 0; peachos_diskinfo(i, &info) == 0; i++)
+    {
+        unsigned mib = (unsigned)(info.sectors / (1024 * 1024 / info.sector_size));
+        dprintf(cmd->out, "%d:/  %5u MiB  %-7s  %-10s  %-19s  %.18s\n", i, mib,
+                info.filesystem[0] ? info.filesystem : "-", info.label[0] ? info.label : "-",
+                info.location < 4 ? where[info.location] : "?", info.model);
+    }
+    return 0;
+}
+
 static int cmd_status(struct command* cmd)
 {
     dprintf(cmd->out, "%d\n", last_status);
@@ -497,6 +514,7 @@ static const struct builtin builtins[] = {
     { "ps",       cmd_ps,       "",              "lista os processos" },
     { "kill",     cmd_kill,     "pid",           "encerra um processo" },
     { "mem",      cmd_mem,      "",              "uso de memoria do kernel" },
+    { "disks",    cmd_disks,    "",              "discos encontrados (0:/, 1:/...)" },
     { "sleep",    cmd_sleep,    "ms",            "espera alguns milissegundos" },
     { "status",   cmd_status,   "",              "codigo de saida do ultimo comando" },
     { "uname",    cmd_uname,    "",              "versao do sistema e da ABI" },

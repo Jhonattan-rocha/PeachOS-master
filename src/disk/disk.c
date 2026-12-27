@@ -1,152 +1,15 @@
 #include "disk/disk.h"
-#include "io/io.h"
+#include "disk/ata.h"
 #include "config.h"
 #include "status.h"
 #include "lib/string.h"
+#include <stdbool.h>
 
-/* Registradores do barramento ATA primário */
-#define ATA_DATA         0x1F0
-#define ATA_ERROR        0x1F1
-#define ATA_SECTOR_COUNT 0x1F2
-#define ATA_LBA_LOW      0x1F3
-#define ATA_LBA_MID      0x1F4
-#define ATA_LBA_HIGH     0x1F5
-#define ATA_DRIVE_HEAD   0x1F6
-#define ATA_STATUS       0x1F7
-#define ATA_COMMAND      0x1F7
-#define ATA_CONTROL      0x3F6
-
-#define ATA_CMD_READ_SECTORS  0x20
-#define ATA_CMD_WRITE_SECTORS 0x30
-#define ATA_CMD_CACHE_FLUSH   0xE7
-
-#define ATA_SR_BSY  0x80   /* ocupado: os outros bits não valem nada   */
-#define ATA_SR_DRDY 0x40   /* pronto para receber comandos             */
-#define ATA_SR_DF   0x20   /* falha do dispositivo                     */
-#define ATA_SR_DRQ  0x08   /* o disco quer transferir dados agora      */
-#define ATA_SR_ERR  0x01   /* erro: detalhes em ATA_ERROR              */
-
-#define ATA_TIMEOUT 10000000
 #define ATA_MAX_SECTORS_PER_COMMAND 255
 
-static struct disk disk;
-
-/* ---------------------------------------------------------------------------
- * Driver ATA PIO
- * ------------------------------------------------------------------------- */
-
-/* Ler o status 4 vezes dá ~400 ns, o tempo que o disco precisa depois de
- * trocar de drive ou receber um comando para o status ficar válido. */
-static void ata_delay_400ns(void)
-{
-    for (int i = 0; i < 4; i++)
-    {
-        insb(ATA_STATUS);
-    }
-}
-
-static int ata_wait_not_busy(void)
-{
-    for (int i = 0; i < ATA_TIMEOUT; i++)
-    {
-        uint8_t status = insb(ATA_STATUS);
-        if (!(status & ATA_SR_BSY))
-        {
-            return (status & (ATA_SR_ERR | ATA_SR_DF)) ? -EIO : PEACHOS_ALL_OK;
-        }
-    }
-    return -EIO;
-}
-
-/* Espera o disco pedir/entregar dados (DRQ) — ou acusar erro. */
-static int ata_wait_drq(void)
-{
-    for (int i = 0; i < ATA_TIMEOUT; i++)
-    {
-        uint8_t status = insb(ATA_STATUS);
-        if (status & ATA_SR_BSY)
-        {
-            continue;
-        }
-        if (status & (ATA_SR_ERR | ATA_SR_DF))
-        {
-            return -EIO;
-        }
-        if (status & ATA_SR_DRQ)
-        {
-            return PEACHOS_ALL_OK;
-        }
-    }
-    return -EIO;
-}
-
-static int ata_issue(uint32_t lba, uint8_t count, uint8_t command)
-{
-    int res = ata_wait_not_busy();
-    if (res < 0)
-    {
-        return res;
-    }
-
-    outb(ATA_DRIVE_HEAD, (uint8_t)(0xE0 | ((lba >> 24) & 0x0F)));  /* LBA, mestre */
-    ata_delay_400ns();
-    outb(ATA_SECTOR_COUNT, count);
-    outb(ATA_LBA_LOW, (uint8_t)lba);
-    outb(ATA_LBA_MID, (uint8_t)(lba >> 8));
-    outb(ATA_LBA_HIGH, (uint8_t)(lba >> 16));
-    outb(ATA_COMMAND, command);
-    ata_delay_400ns();
-    return PEACHOS_ALL_OK;
-}
-
-static int ata_read(uint32_t lba, uint8_t count, void* buf)
-{
-    int res = ata_issue(lba, count, ATA_CMD_READ_SECTORS);
-    for (uint8_t s = 0; res == PEACHOS_ALL_OK && s < count; s++)
-    {
-        res = ata_wait_drq();
-        if (res == PEACHOS_ALL_OK)
-        {
-            insw_rep(ATA_DATA, (uint8_t*)buf + s * PEACHOS_SECTOR_SIZE, PEACHOS_SECTOR_SIZE / 2);
-        }
-    }
-    return res;
-}
-
-/*
- * Escrita: para CADA setor, espere DRQ (o disco pedindo dados) e envie 256
- * words. Depois do ÚLTIMO setor o disco não pede mais nada — DRQ nunca mais
- * acende —, então o certo é esperar BSY apagar. O código original esperava
- * DRQ depois de cada setor e caía no timeout no último (bug F12; veja
- * docs/bugs/saga-do-mkdir.md).
- */
-static int ata_write(uint32_t lba, uint8_t count, const void* buf)
-{
-    int res = ata_issue(lba, count, ATA_CMD_WRITE_SECTORS);
-    for (uint8_t s = 0; res == PEACHOS_ALL_OK && s < count; s++)
-    {
-        res = ata_wait_drq();
-        if (res == PEACHOS_ALL_OK)
-        {
-            outsw_rep(ATA_DATA, (const uint8_t*)buf + s * PEACHOS_SECTOR_SIZE, PEACHOS_SECTOR_SIZE / 2);
-        }
-    }
-    if (res < 0)
-    {
-        return res;
-    }
-
-    res = ata_wait_not_busy();
-    if (res < 0)
-    {
-        return res;
-    }
-
-    /* Garante que os dados saíram do cache interno do disco. */
-    outb(ATA_COMMAND, ATA_CMD_CACHE_FLUSH);
-    ata_delay_400ns();
-    return ata_wait_not_busy();
-}
+static struct ata_device devices[ATA_POSITIONS];
+static struct disk disks[PEACHOS_MAX_DISKS];
+static int disks_found;
 
 /* ---------------------------------------------------------------------------
  * Cache de setores (LRU, write-through)
@@ -159,6 +22,7 @@ static int ata_write(uint32_t lba, uint8_t count, const void* buf)
 
 struct cache_entry
 {
+    int disk;       /* com dois discos, o setor 100 de um não é o do outro */
     uint32_t lba;
     uint32_t last_use;
     uint8_t valid;
@@ -169,11 +33,11 @@ static struct cache_entry cache[PEACHOS_DISK_CACHE_SECTORS];
 static uint32_t cache_clock = 0;
 static struct disk_cache_stats cache_stats;
 
-static struct cache_entry* cache_lookup(uint32_t lba)
+static struct cache_entry* cache_lookup(int disk, uint32_t lba)
 {
     for (int i = 0; i < PEACHOS_DISK_CACHE_SECTORS; i++)
     {
-        if (cache[i].valid && cache[i].lba == lba)
+        if (cache[i].valid && cache[i].disk == disk && cache[i].lba == lba)
         {
             cache[i].last_use = ++cache_clock;
             return &cache[i];
@@ -199,12 +63,13 @@ static struct cache_entry* cache_victim(void)
     return victim;
 }
 
-static void cache_store(uint32_t lba, const void* data)
+static void cache_store(int disk, uint32_t lba, const void* data)
 {
-    struct cache_entry* entry = cache_lookup(lba);
+    struct cache_entry* entry = cache_lookup(disk, lba);
     if (!entry)
     {
         entry = cache_victim();
+        entry->disk = disk;
         entry->lba = lba;
         entry->valid = 1;
         entry->last_use = ++cache_clock;
@@ -223,25 +88,44 @@ void disk_cache_get_stats(struct disk_cache_stats* out)
 
 void disk_search_and_init(void)
 {
-    /* nIEN = 1: o disco não gera IRQ 14; usamos espera ativa (polling). */
-    outb(ATA_CONTROL, 0x02);
-
     memset(cache, 0, sizeof(cache));
-    memset(&disk, 0, sizeof(disk));
-    disk.type = PEACHOS_DISK_TYPE_REAL;
-    disk.sector_size = PEACHOS_SECTOR_SIZE;
-    disk.id = 0;
-    disk.filesystem = fs_resolve(&disk);
+    memset(disks, 0, sizeof(disks));
+    disks_found = 0;
+
+    int found = ata_detect(devices);
+    for (int i = 0; i < found && i < PEACHOS_MAX_DISKS; i++)
+    {
+        struct disk* disk = &disks[i];
+        disk->type = PEACHOS_DISK_TYPE_REAL;
+        disk->sector_size = PEACHOS_SECTOR_SIZE;
+        disk->id = i;
+        disk->sectors = devices[i].sectors;
+        disk->ata = &devices[i];
+        disks_found = i + 1;   /* antes do fs_resolve: ele já lê o disco */
+        disk->filesystem = fs_resolve(disk);
+    }
+}
+
+int disk_count(void)
+{
+    return disks_found;
 }
 
 struct disk* disk_get(int index)
 {
-    return index == 0 ? &disk : NULL;
+    return index >= 0 && index < disks_found ? &disks[index] : NULL;
+}
+
+/* O disco é da tabela e [lba, lba + total) cabe nele? */
+static bool disk_range_ok(const struct disk* disk, uint32_t lba, uint32_t total)
+{
+    return disk >= disks && disk < disks + disks_found && lba < disk->sectors &&
+           total <= disk->sectors - lba;
 }
 
 int disk_read_block(struct disk* idisk, uint32_t lba, uint32_t total, void* buf)
 {
-    if (idisk != &disk)
+    if (!disk_range_ok(idisk, lba, total))
     {
         return -EIO;
     }
@@ -249,7 +133,7 @@ int disk_read_block(struct disk* idisk, uint32_t lba, uint32_t total, void* buf)
     uint8_t* out = buf;
     for (uint32_t i = 0; i < total; i++)
     {
-        struct cache_entry* entry = cache_lookup(lba + i);
+        struct cache_entry* entry = cache_lookup(idisk->id, lba + i);
         if (entry)
         {
             cache_stats.hits++;
@@ -258,19 +142,19 @@ int disk_read_block(struct disk* idisk, uint32_t lba, uint32_t total, void* buf)
         }
 
         cache_stats.misses++;
-        int res = ata_read(lba + i, 1, out + i * PEACHOS_SECTOR_SIZE);
+        int res = ata_read(idisk->ata, lba + i, 1, out + i * PEACHOS_SECTOR_SIZE);
         if (res < 0)
         {
             return res;
         }
-        cache_store(lba + i, out + i * PEACHOS_SECTOR_SIZE);
+        cache_store(idisk->id, lba + i, out + i * PEACHOS_SECTOR_SIZE);
     }
     return PEACHOS_ALL_OK;
 }
 
 int disk_write_block(struct disk* idisk, uint32_t lba, uint32_t total, const void* buf)
 {
-    if (idisk != &disk)
+    if (!disk_range_ok(idisk, lba, total))
     {
         return -EIO;
     }
@@ -279,14 +163,14 @@ int disk_write_block(struct disk* idisk, uint32_t lba, uint32_t total, const voi
     while (total > 0)
     {
         uint8_t count = (uint8_t)(total > ATA_MAX_SECTORS_PER_COMMAND ? ATA_MAX_SECTORS_PER_COMMAND : total);
-        int res = ata_write(lba, count, in);
+        int res = ata_write(idisk->ata, lba, count, in);
         if (res < 0)
         {
             return res;
         }
         for (uint8_t i = 0; i < count; i++)
         {
-            cache_store(lba + i, in + i * PEACHOS_SECTOR_SIZE);
+            cache_store(idisk->id, lba + i, in + i * PEACHOS_SECTOR_SIZE);
         }
         lba += count;
         in += count * PEACHOS_SECTOR_SIZE;

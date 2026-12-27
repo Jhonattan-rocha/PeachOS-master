@@ -48,6 +48,7 @@
 /* Disco e sistema de arquivos */
 #define PEACHOS_SECTOR_SIZE          512
 #define PEACHOS_DISK_CACHE_SECTORS   128
+#define PEACHOS_MAX_DISKS            4      /* 2 canais IDE × mestre/escravo */
 #define PEACHOS_MAX_FILESYSTEMS      4
 #define PEACHOS_MAX_FILE_DESCRIPTORS 128
 

@@ -85,6 +85,7 @@ KERNEL_ELF := $(BUILD)/kernel.elf
 KERNEL_BIN := $(BUILD)/kernel.bin
 BOOT_BIN   := $(BUILD)/boot.bin
 OS_IMG     := $(BUILD)/os.img
+DISK1_IMG  := $(BUILD)/disk1.img
 
 # -----------------------------------------------------------------------------
 # Userland: biblioteca padrão (libpeach) + programas
@@ -122,7 +123,7 @@ kernel: $(KERNEL_BIN)
 
 programs: $(PROGRAM_ELFS)
 
-image: $(OS_IMG)
+image: $(OS_IMG) $(DISK1_IMG)
 
 # -----------------------------------------------------------------------------
 # Pacotes e a raiz do disco (decisões D5 e D9)
@@ -172,7 +173,14 @@ packages: $(ALL_PKGS)
 $(OS_IMG): $(BOOT_BIN) $(KERNEL_BIN) $(ROOT_STAMP) tools/mkimage.py
 	$(call say,IMAGE,$@)
 	$(Q)$(PYTHON) tools/mkimage.py --boot $(BOOT_BIN) --kernel $(KERNEL_BIN) \
-	    --rootfs $(ROOT_DIR) --output $@
+	    --tree $(ROOT_DIR) --output $@
+
+# O segundo disco (1:/, primário escravo): por enquanto, uma cópia dos pacotes
+# em 1:/PKGS. Na etapa 3 vira o disco do repositório.
+$(DISK1_IMG): $(ROOT_STAMP) tools/mkimage.py
+	$(call say,IMAGE,$@)
+	$(Q)$(PYTHON) tools/mkimage.py --label DADOS --size 16 --volume-id D1050001 \
+	    --tree PKGS=$(ROOT_DIR)/VAR/CACHE/PKG --output $@
 
 $(BUILD)/strip/%.elf: $(BUILD)/programs/%.elf
 	$(call say,STRIP,$@)
@@ -247,21 +255,22 @@ $(foreach p,$(PROGRAMS),$(eval $(call PROGRAM_RULES,$(p))))
 # QEMU_EXTRA: flags adicionais, ex.: QEMU_EXTRA="-d int,cpu_reset -D build/qemu.log"
 QEMU_EXTRA ?=
 QEMU_FLAGS := -m 128M -drive file=$(OS_IMG),format=raw,if=ide,index=0 \
+              -drive file=$(DISK1_IMG),format=raw,if=ide,index=1 \
               -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot $(QEMU_EXTRA)
 
-run: $(OS_IMG)
+run: $(OS_IMG) $(DISK1_IMG)
 	$(QEMU) $(QEMU_FLAGS) -display curses -serial file:$(BUILD)/serial.log
 
-run-serial: $(OS_IMG)
+run-serial: $(OS_IMG) $(DISK1_IMG)
 	$(QEMU) $(QEMU_FLAGS) -nographic
 
-run-vnc: $(OS_IMG)
+run-vnc: $(OS_IMG) $(DISK1_IMG)
 	@echo "VNC em localhost:5900 (Ctrl+C aqui encerra)"
 	$(QEMU) $(QEMU_FLAGS) -display none -vnc 0.0.0.0:0 -serial stdio
 
 # A tela fica num VNC (localhost:5900) para você usar o sistema enquanto o
 # GDB ocupa o terminal.
-debug: $(OS_IMG)
+debug: $(OS_IMG) $(DISK1_IMG)
 	@echo "Tela do PeachOS: conecte um cliente VNC em localhost:5900"
 	$(QEMU) $(QEMU_FLAGS) -display none -vnc 0.0.0.0:0 -serial file:$(BUILD)/serial.log -s -S & \
 	$(GDB) -q -x tools/gdbinit $(KERNEL_ELF); kill %1 2>/dev/null || true
@@ -274,7 +283,7 @@ test: test-unit test-integration
 test-unit:
 	$(Q)$(MAKE) --no-print-directory -C tests/unit run
 
-test-integration: $(OS_IMG)
+test-integration: $(OS_IMG) $(DISK1_IMG)
 	$(Q)$(PYTHON) tests/integration/run.py --image $(OS_IMG)
 
 clean:

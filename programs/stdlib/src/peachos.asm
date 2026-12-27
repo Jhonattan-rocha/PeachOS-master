@@ -64,3 +64,4 @@ SYSCALL reboot,                        30, 0
 SYSCALL peachos_sbrk_raw,              31, 1
 SYSCALL rename,                        32, 2
 SYSCALL uname,                         33, 1
+SYSCALL peachos_diskinfo,              34, 2

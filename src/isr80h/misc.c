@@ -1,3 +1,5 @@
+#include "disk/ata.h"
+#include "disk/disk.h"
 #include "isr80h/isr80h.h"
 #include "task/task.h"
 #include "task/process.h"
@@ -66,6 +68,36 @@ int isr80h_command_uname(struct task* task)
     strlcpy(info.machine, "i686", sizeof(info.machine));
     info.abi_version = PEACHOS_ABI_VERSION;
     info.syscall_count = SYS_COUNT;
+    return copy_to_user(task, (void*)out_ptr, &info, sizeof(info));
+}
+
+/* SYS_DISKINFO(index, out): o que se sabe do disco "index:/". */
+int isr80h_command_diskinfo(struct task* task)
+{
+    int index;
+    uint32_t out_ptr;
+    SYSCALL_ARG(task, 0, index);
+    SYSCALL_ARG(task, 1, out_ptr);
+
+    struct disk* disk = disk_get(index);
+    if (!disk)
+    {
+        return -ENODEV;
+    }
+    struct peachos_diskinfo info;
+    memset(&info, 0, sizeof(info));
+    info.sectors = disk->sectors;
+    info.sector_size = (uint32_t)disk->sector_size;
+    if (disk->ata)
+    {
+        info.location = disk->ata->position;
+        strlcpy(info.model, disk->ata->model, sizeof(info.model));
+    }
+    if (disk->filesystem)
+    {
+        strlcpy(info.filesystem, disk->filesystem->name, sizeof(info.filesystem));
+    }
+    strlcpy(info.label, disk->label, sizeof(info.label));
     return copy_to_user(task, (void*)out_ptr, &info, sizeof(info));
 }
 

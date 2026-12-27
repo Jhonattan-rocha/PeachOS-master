@@ -37,7 +37,9 @@ programs/pkg/ (compilado para o Linux) ──► build/host/pkg                 
                                          build/root/  ◄──────────────────────────┘
                                                │ mkimage.py: mkfs.fat + bootloader + kernel + mtools
                                                ▼
-                                         build/os.img
+                                         build/os.img          (0:/)
+
+build/root/VAR/CACHE/PKG ──► mkimage.py --label DADOS ──► build/disk1.img  (1:/PKGS)
 ```
 
 O disco não recebe uma cópia "na mão" dos programas: ele é o resultado de
@@ -65,7 +67,7 @@ src/                     kernel
   task/                  tarefas, processos, escalonador, uaccess
   isr80h/                chamadas de sistema
   fs/                    VFS, path parser, FAT16
-  disk/                  ATA PIO + cache de setores
+  disk/                  ATA PIO (ata.c: os 4 discos IDE) + tabela de discos e cache
   keyboard/              teclado PS/2
   loader/                carregador ELF
 

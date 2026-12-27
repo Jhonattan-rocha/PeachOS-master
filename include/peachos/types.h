@@ -73,6 +73,23 @@ struct peachos_procinfo
     char name[PEACHOS_MAX_PATH];
 };
 
+/* Onde está o disco (struct peachos_diskinfo.location) */
+#define PEACHOS_DISK_PRIMARY_MASTER    0
+#define PEACHOS_DISK_PRIMARY_SLAVE     1
+#define PEACHOS_DISK_SECONDARY_MASTER  2
+#define PEACHOS_DISK_SECONDARY_SLAVE   3
+
+/** Preenchida por SYS_DISKINFO (acrescentada à ABI v1). */
+struct peachos_diskinfo
+{
+    uint32_t sectors;        /**< capacidade, em setores                    */
+    uint32_t sector_size;    /**< bytes por setor (512)                     */
+    uint32_t location;       /**< PEACHOS_DISK_*                            */
+    char model[44];          /**< o que o disco diz ser ("QEMU HARDDISK")   */
+    char filesystem[16];     /**< "FAT16", ou "" se nenhum o reconheceu     */
+    char label[16];          /**< rótulo do volume, ou ""                   */
+};
+
 /** Preenchida por SYS_UNAME. */
 struct peachos_uname
 {

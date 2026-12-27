@@ -485,11 +485,18 @@ Fonte da verdade: `include/peachos/syscall.h`.
 | 31 | `SYS_SBRK` | `increment` | fim anterior do heap do usuário (o `malloc` usa) |
 | 32 | `SYS_RENAME` | `from, to` | 0 (renomeia ou move no mesmo disco) |
 | 33 | `SYS_UNAME` | `struct peachos_uname*` | 0 (sistema, versão, arquitetura, ABI, nº de syscalls) |
+| 34 | `SYS_DISKINFO` | `index, struct peachos_diskinfo*` | 0, ou `-ENODEV` se o disco `index:/` não existe |
 
 **ABI v1 congelada.** Esta tabela só cresce para baixo. Números, argumentos e
 structs existentes não mudam (`PEACHOS_ABI_VERSION` em `syscall.h`). Um
 programa pode consultar `syscall_count` no `uname` para saber se o kernel
 conhece uma syscall mais nova que ele quer usar.
+
+A `SYS_DISKINFO` foi a primeira acrescentada depois do congelamento, e
+mostra a regra funcionando: número novo no fim, struct nova
+(`peachos_diskinfo`), nenhuma mudança no que já existia. Um programa antigo
+continua rodando; um programa novo num kernel antigo vê `syscall_count = 34`
+e sabe que ela não existe.
 
 Os fds 0, 1 e 2 de todo processo são o console: ler do 0 lê o teclado
 (bloqueando), escrever no 1 ou no 2 escreve na tela e na serial.

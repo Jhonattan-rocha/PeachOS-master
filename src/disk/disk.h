@@ -3,14 +3,17 @@
 
 /**
  * @file disk.h
- * @brief Disco ATA (barramento primário, mestre) em modo PIO + cache.
+ * @brief Os discos do sistema (0:/, 1:/...) e o cache de setores.
  *
- * PIO = "programmed I/O": a CPU copia cada palavra de 16 bits pela porta
- * 0x1F0. É o modo mais simples (sem DMA nem interrupções).
+ * No boot, ata_detect procura discos nas 4 posições IDE; eles são numerados
+ * na ordem em que aparecem (primário mestre primeiro), e cada um é oferecido
+ * aos sistemas de arquivos (fs_resolve). O disco 0 é o do boot.
  */
 
 #include <stdint.h>
 #include "fs/file.h"
+
+struct ata_device;
 
 typedef unsigned int PEACHOS_DISK_TYPE;
 
@@ -21,19 +24,27 @@ struct disk
 {
     PEACHOS_DISK_TYPE type;
     int sector_size;
-    int id;
+    int id;                         /* o N de "N:/" */
+    uint32_t sectors;               /* capacidade; leituras além dela dão -EIO */
+    const struct ata_device* ata;   /* posição, modelo (NULL nos testes de host) */
 
-    /** Sistema de arquivos que reconheceu este disco. */
+    /** Sistema de arquivos que reconheceu este disco, ou NULL. */
     struct filesystem* filesystem;
 
     /** Dados privados do sistema de arquivos (ex.: struct fat_private). */
     void* fs_private;
+
+    /** Rótulo do volume, preenchido pelo sistema de arquivos ("" se não houver). */
+    char label[12];
 };
 
-/** Detecta o disco 0 e procura um sistema de arquivos nele. */
+/** Detecta os discos e procura um sistema de arquivos em cada um. */
 void disk_search_and_init(void);
 
-/** Devolve o disco de índice @p index (só existe o 0), ou NULL. */
+/** Quantos discos foram encontrados. */
+int disk_count(void);
+
+/** O disco de número @p index, ou NULL. */
 struct disk* disk_get(int index);
 
 /** Lê @p total setores a partir do setor @p lba. 0 ou erro negativo. */

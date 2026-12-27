@@ -64,6 +64,8 @@ enum peachos_syscall
     SYS_SBRK,            /**< (int increment) → break anterior; cresce/encolhe o heap */
     SYS_RENAME,          /**< (const char* from, const char* to) — renomeia ou move */
     SYS_UNAME,           /**< (struct peachos_uname* out) — sistema, versão, ABI */
+    /* --- acrescentadas depois de congelar a v1 (só se acrescenta) --- */
+    SYS_DISKINFO,        /**< (int index, struct peachos_diskinfo* out) → 0, ou -ENODEV */
     SYS_COUNT
 };
 

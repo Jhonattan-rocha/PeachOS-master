@@ -11,8 +11,10 @@
      │      (src/fs/file.c)
  driver:    fat16_open               entende a estrutura FAT16
      │      (src/fs/fat/fat16.c)
- disco:     disk_read_block          cache de setores → ATA PIO
-            (src/disk/disk.c)
+ disco:     disk_read_block          confere os limites, cache de setores
+     │      (src/disk/disk.c)
+ ATA:       ata_read                 portas do canal IDE do disco (PIO)
+            (src/disk/ata.c)
 ```
 
 A VFS conversa com o driver só por uma tabela de ponteiros de função
@@ -232,7 +234,69 @@ controle, sem terminar em ponto ou espaço. O caminho inteiro tem limite de
 A tela VGA usa a fonte CP437, não UTF-8: letras acentuadas aparecem trocadas
 na tela, mas corretas no disco e na serial.
 
-## 6.6 Disco e cache (`src/disk/disk.c`)
+## 6.6 Discos (`src/disk/ata.c`, `src/disk/disk.c`)
+
+### Quais discos existem
+
+Um PC tem dois canais IDE, e cada canal aceita dois discos, um **mestre** e
+um **escravo**:
+
+| Posição | Canal | Portas | Disco | No QEMU |
+|---|---|---|---|---|
+| 0 | primário | `0x1F0`–`0x1F7`, `0x3F6` | mestre | `-drive ...,index=0` (o `os.img`) |
+| 1 | primário | idem | escravo | `index=1` (o `disk1.img` do `./peach run`) |
+| 2 | secundário | `0x170`–`0x177`, `0x376` | mestre | `index=2`: o QEMU põe um **CD-ROM** aqui |
+| 3 | secundário | idem | escravo | `index=3` |
+
+No boot, `ata_detect` manda o comando **IDENTIFY** (`0xEC`) para cada
+posição:
+
+```
+seleciona mestre/escravo (registrador 6) → zera os registradores → IDENTIFY
+  status 0xFF antes de tudo    canal vazio ("barramento flutuando")
+  status 0 depois do comando   ninguém nesta posição
+  LBA_MID/HIGH ≠ 0             não é disco ATA: 0x14/0xEB é CD-ROM (ATAPI),
+                               0x3C/0xC3 é SATA nativo. Pulado.
+  DRQ                          é um disco: lê 256 words de informação
+```
+
+Das 256 words aproveitamos o **modelo** (words 27–46, texto com os dois bytes
+de cada word trocados: `"EQUM"` é `"QEMU"`), a **capacidade** (words 60–61:
+setores endereçáveis em LBA28, até 128 GiB) e se o disco aceita LBA (word 49,
+bit 9).
+
+Os discos encontrados são numerados **na ordem em que aparecem**: com um
+disco no primário mestre e outro no secundário escravo, o segundo vira o
+`1:/`. O boot mostra todos, e o comando `disks` também (pela `SYS_DISKINFO`):
+
+```
+  [ok] disco 0: FAT16 "PEACHOS", 32 MiB (primario, mestre)
+  [ok] disco 1: FAT16 "DADOS", 16 MiB (primario, escravo)
+
+0:/> disks
+DISCO  TAMANHO  SISTEMA  ROTULO      POSICAO              MODELO
+0:/     32 MiB  FAT16    PEACHOS     primario, mestre     QEMU HARDDISK
+1:/     16 MiB  FAT16    DADOS       primario, escravo    QEMU HARDDISK
+```
+
+Um disco sem volume que o kernel saiba ler aparece com um aviso no boot, e
+abrir um caminho nele dá `EFSNOTUS` ("sistema de arquivos nao suportado").
+Um disco que não existe (`5:/`) dá `ENODEV`. Mover entre discos dá `EXDEV`;
+copiar (`cp`) funciona, porque lê de um e escreve no outro.
+
+### Defesas
+
+- **Cada disco só é acessado dentro do seu tamanho.** `disk_read_block`
+  recusa (`-EIO`) qualquer setor além da capacidade, inclusive contas que
+  estourariam 32 bits.
+- **O FAT16 não monta um volume maior que o disco.** Uma imagem truncada, ou
+  um BPB corrompido, diria ao driver que existem setores que não existem:
+  `[fat16] disco 2: o volume diz ter 32768 setores, mas o disco tem 16384`.
+- O teste unitário `test_disk.c` roda o `disk.c` sobre discos ATA de mentira,
+  e os testes de integração ligam discos em todas as posições, inclusive um
+  disco zerado e um volume cortado.
+
+### Ler e gravar
 
 - **ATA PIO**: as mesmas portas do bootloader, agora com esperas corretas e
   verificação de erro (`ERR`/`DF`) em cada fase. Na escrita, espera DRQ
@@ -247,7 +311,9 @@ na tela, mas corretas no disco e na serial.
   menos usado (LRU). O FAT relê muito a FAT e o diretório atual, e a maior
   parte desses acessos para de ir ao disco. É **write-through**: toda escrita
   vai direto ao disco, então nunca há dados "sujos" para perder num
-  desligamento.
+  desligamento. A chave de cada entrada é **(disco, setor)**: com um só
+  disco bastava o número do setor, mas com dois o setor 0 de um (o BPB) não
+  é o setor 0 do outro. Sem isso, o `1:/` seria montado com o BPB do `0:/`.
 
 ## 6.7 Explorando a imagem
 
@@ -262,4 +328,5 @@ xxd -s 0x80000 -l 32 build/os.img   # o começo da FAT #1
 ```
 
 Depois de usar o sistema (`./peach run`), o que você criou fica gravado em
-`build/os.img`. O próximo `./peach build` recria a imagem do zero.
+`build/os.img` (e no `build/disk1.img`, o `1:/`). O próximo `./peach build`
+recria as duas imagens do zero.

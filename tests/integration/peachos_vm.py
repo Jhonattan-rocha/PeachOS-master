@@ -15,6 +15,7 @@ import select
 import shutil
 import subprocess
 import tempfile
+from typing import Callable
 import time
 from pathlib import Path
 
@@ -32,10 +33,24 @@ class VMError(AssertionError):
 
 class PeachVM:
     def __init__(self, image: Path, qemu: str = "qemu-system-i386", keep_image: bool = False,
-                 extra_args: list[str] | None = None):
+                 extra_args: list[str] | None = None,
+                 disks: dict[int, Path | Callable[[Path], None]] | None = None):
+        """disks: discos extras por posição IDE (1 = primário escravo, 2 e 3 =
+        secundário mestre/escravo). Cada um é uma imagem a copiar ou uma
+        função que fabrica a imagem no caminho recebido."""
         self.workdir = Path(tempfile.mkdtemp(prefix="peachos-test-"))
         self.image = self.workdir / "os.img"
         shutil.copy(image, self.image)       # cada sessão escreve na sua cópia
+        self.disks: dict[int, Path] = {}
+        drives: list[str] = []
+        for index, source in sorted((disks or {}).items()):
+            copy = self.workdir / f"disk{index}.img"
+            if callable(source):
+                source(copy)
+            else:
+                shutil.copy(source, copy)
+            self.disks[index] = copy
+            drives += ["-drive", f"file={copy},format=raw,if=ide,index={index}"]
         self.keep_image = keep_image
         self.raw = ""                         # tudo que a serial mandou
         self.output = ""                      # o mesmo, sem sequências ANSI
@@ -44,7 +59,7 @@ class PeachVM:
              "-drive", f"file={self.image},format=raw,if=ide,index=0",
              "-display", "none", "-serial", "stdio", "-monitor", "none",
              "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot",
-             *(extra_args or [])],
+             *drives, *(extra_args or [])],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         os.set_blocking(self.proc.stdout.fileno(), False)

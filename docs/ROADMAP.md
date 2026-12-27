@@ -56,8 +56,11 @@ O desenho completo, com as decisões que precisam valer por muito tempo
 
 ## Etapa 3 — Repositório
 
-- ⬜ **Segundo disco**: detecção dos discos ATA (`IDENTIFY`, mestre/escravo),
-  montado como `1:/`. O QEMU recebe um disco extra com o repositório.
+- ✅ **Segundo disco**: detecção dos discos ATA nas 4 posições IDE
+  (`IDENTIFY`, mestre/escravo, CD-ROMs ignorados), numerados `0:/`, `1:/`...;
+  cache de setores por disco; limites conferidos; comando `disks`
+  (`SYS_DISKINFO`). O `./peach run` liga o `build/disk1.img` como `1:/`, por
+  enquanto com uma cópia dos pacotes em `1:/PKGS`.
 - ⬜ **Índice** com versões, dependências e SHA-256 de cada pacote;
   `pkg update`, `pkg install NOME`, resolução de dependências (instalar as
   que faltam, na ordem certa).

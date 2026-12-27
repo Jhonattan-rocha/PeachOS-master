@@ -48,14 +48,25 @@ void disk_mock_unload(void)
     image_size = 0;
 }
 
-int disk_mock_mount(void)
+int disk_mock_mount_sectors(uint32_t sectors)
 {
+    memset(&disk, 0, sizeof(disk));
     disk.type = PEACHOS_DISK_TYPE_REAL;
     disk.sector_size = PEACHOS_SECTOR_SIZE;
     disk.id = 0;
-    disk.fs_private = NULL;
+    disk.sectors = sectors;
     disk.filesystem = fs_resolve(&disk);
     return disk.filesystem ? 0 : -1;
+}
+
+int disk_mock_mount(void)
+{
+    return disk_mock_mount_sectors((uint32_t)(image_size / PEACHOS_SECTOR_SIZE));
+}
+
+int disk_count(void)
+{
+    return 1;
 }
 
 struct disk* disk_get(int index)

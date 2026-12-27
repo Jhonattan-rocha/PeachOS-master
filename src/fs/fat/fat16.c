@@ -3,6 +3,7 @@
 #include "drivers/rtc.h"
 #include "memory/heap/kheap.h"
 #include "kernel.h"
+#include "console/console.h"
 #include "status.h"
 #include "config.h"
 #include "lib/string.h"
@@ -1249,6 +1250,27 @@ struct filesystem* fat16_init(void)
     return &fat16_fs;
 }
 
+/* Rótulo do BPB estendido (só existe com a assinatura 0x29), sem os
+ * espaços do fim. "NO NAME" é o que o formatador grava quando não há. */
+static void fat_volume_label(const struct fat_bpb* bpb, char out[12])
+{
+    out[0] = '\0';
+    if (bpb->signature != 0x29)
+    {
+        return;
+    }
+    memcpy(out, bpb->volume_label, 11);
+    out[11] = '\0';
+    for (int i = 10; i >= 0 && out[i] == ' '; i--)
+    {
+        out[i] = '\0';
+    }
+    if (strcmp(out, "NO NAME") == 0)
+    {
+        out[0] = '\0';
+    }
+}
+
 static int fat16_resolve(struct disk* disk)
 {
     struct fat_private* fat = kzalloc(sizeof(struct fat_private));
@@ -1276,6 +1298,16 @@ static int fat16_resolve(struct disk* disk)
         return -EFSNOTUS;
     }
 
+    /* Um volume que diz ter mais setores do que o disco (imagem truncada,
+     * BPB corrompido) acabaria lendo e gravando fora do disco. */
+    if (total > disk->sectors)
+    {
+        kprintf("  [fat16] disco %d: o volume diz ter %u setores, mas o disco tem %u\n",
+                disk->id, (unsigned)total, (unsigned)disk->sectors);
+        kfree(fat);
+        return -EFSNOTUS;
+    }
+
     fat->fat_start = bpb->reserved_sectors;
     fat->fat_sectors = bpb->sectors_per_fat;
     fat->fat_copies = bpb->fat_copies;
@@ -1297,6 +1329,7 @@ static int fat16_resolve(struct disk* disk)
     }
 
     disk->fs_private = fat;
+    fat_volume_label(bpb, disk->label);
     return PEACHOS_ALL_OK;
 }
 

@@ -90,6 +90,8 @@ int getcwd(char* buf, size_t size);
 /* ---- Sistema ---------------------------------------------------------- */
 /** Nome, versão do kernel, arquitetura e versão da ABI. */
 int uname(struct peachos_uname* out);
+/** Disco "index:/": 0 e preenche @p out, ou -ENODEV se não existe. */
+int peachos_diskinfo(int index, struct peachos_diskinfo* out);
 int msleep(unsigned ms);
 unsigned uptime_ms(void);
 int peachos_meminfo(struct peachos_meminfo* out);

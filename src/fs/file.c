@@ -105,7 +105,8 @@ static int vfs_resolve(const char* path, struct path_root** root_out, struct dis
     if (!disk || !disk->filesystem)
     {
         pathparser_free(root);
-        return -ENODEV;
+        /* disco que não existe × disco sem volume que saibamos ler */
+        return disk ? -EFSNOTUS : -ENODEV;
     }
 
     *root_out = root;

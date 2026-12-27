@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """
-PeachOS — gera a imagem de disco (build/os.img).
+PeachOS — gera imagens de disco: a de boot (build/os.img) e discos de dados
+(build/disk1.img).
 
-Layout do disco (um único volume FAT16, sem tabela de partições):
+    tools/mkimage.py --boot build/boot.bin --kernel build/kernel.bin \\
+        --tree build/root --output build/os.img
+    tools/mkimage.py --label DADOS --size 16 --volume-id D1050001 \\
+        --tree PKGS=build/root/VAR/CACHE/PKG --output build/disk1.img
+
+Layout do disco de boot (um único volume FAT16, sem tabela de partições):
 
     setor 0                       bootloader (código nosso + BPB do mkfs.fat)
     setores 1 .. R-1              kernel.bin  (área "reservada" do FAT16)
@@ -19,6 +25,8 @@ Passos:
   5. copia a raiz montada pelo tools/mkroot.py (os pacotes já instalados pelo
      pkg, com o banco em VAR/LIB/PKG) com mtools;
   6. confere tudo com fsck.fat.
+
+Um disco de dados é só o volume FAT16 (passos 1, 2, 5 e 6).
 
 Não usa `mount`, então não precisa de root e funciona dentro de container.
 """
@@ -96,6 +104,9 @@ def write_kernel(image: Path, kernel: bytes, reserved: int) -> None:
 def copy_tree(image: Path, src: Path, dest: str) -> int:
     """Copia src/ recursivamente para dest no volume. Devolve nº de arquivos."""
     count = 0
+    parts = [p for p in dest.split("/") if p]
+    for i in range(1, len(parts) + 1):
+        run(["mmd", "-D", "s", "-i", str(image), f"::/{'/'.join(parts[:i])}"])
     for path in sorted(src.rglob("*")):
         rel = path.relative_to(src).as_posix()
         target = f"{dest}/{rel}".replace("//", "/")
@@ -110,36 +121,48 @@ def copy_tree(image: Path, src: Path, dest: str) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--boot", required=True, type=Path)
-    parser.add_argument("--kernel", required=True, type=Path)
-    parser.add_argument("--rootfs", required=True, type=Path,
-                        help="a raiz montada pelo mkroot.py")
+    parser.add_argument("--boot", type=Path, help="bootloader (só no disco de boot)")
+    parser.add_argument("--kernel", type=Path, help="kernel.bin (só no disco de boot)")
+    parser.add_argument("--tree", action="append", default=[], metavar="[DESTINO=]DIR",
+                        help="copia DIR para DESTINO no volume (sem DESTINO: para a raiz)")
+    parser.add_argument("--label", default=VOLUME_LABEL)
+    parser.add_argument("--size", type=int, default=DISK_SIZE_MIB, help="MiB")
+    parser.add_argument("--volume-id", default=VOLUME_ID)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
 
-    boot = args.boot.read_bytes()
-    kernel = args.kernel.read_bytes()
+    bootable = args.boot is not None
+    if bootable != (args.kernel is not None):
+        die("--boot e --kernel vão juntos (disco de boot) ou nenhum dos dois (disco de dados)")
 
     tmp = args.output.with_suffix(".img.tmp")
     tmp.unlink(missing_ok=True)
     with tmp.open("wb") as f:
-        f.truncate(DISK_SIZE_MIB * 1024 * 1024)
+        f.truncate(args.size * 1024 * 1024)
 
     run(["mkfs.fat", "-F", "16", "-S", str(SECTOR), "-s", str(SECTORS_PER_CLUSTER),
-         "-R", str(RESERVED_SECTORS), "-r", str(ROOT_DIR_ENTRIES), "-a",
-         "-n", VOLUME_LABEL, "-i", VOLUME_ID, "-M", "0xF8", "-D", "0x80",
+         "-R", str(RESERVED_SECTORS if bootable else 1), "-r", str(ROOT_DIR_ENTRIES), "-a",
+         "-n", args.label, "-i", args.volume_id, "-M", "0xF8", "-D", "0x80",
          "-h", "0", "--invariant", str(tmp)])
 
     bpb = read_bpb(tmp)
     if bpb["bytes_per_sector"] != SECTOR:
         die(f"setor de {bpb['bytes_per_sector']} bytes; o kernel só suporta {SECTOR}")
 
-    splice_bootloader(tmp, boot)
-    write_kernel(tmp, kernel, bpb["reserved"])
+    kernel_note = ""
+    if bootable:
+        kernel = args.kernel.read_bytes()
+        splice_bootloader(tmp, args.boot.read_bytes())
+        write_kernel(tmp, kernel, bpb["reserved"])
+        used = len(kernel) / ((bpb["reserved"] - 1) * SECTOR) * 100
+        kernel_note = f", kernel {len(kernel)} B ({used:.0f}% da área reservada)"
 
-    if not args.rootfs.is_dir():
-        die(f"{args.rootfs} não é um diretório")
-    files = copy_tree(tmp, args.rootfs, "")
+    files = 0
+    for spec in args.tree:
+        dest, _, src = spec.rpartition("=")
+        if not Path(src).is_dir():
+            die(f"--tree: {src} não é um diretório")
+        files += copy_tree(tmp, Path(src), dest)
 
     run(["fsck.fat", "-n", str(tmp)])
     tmp.replace(args.output)
@@ -148,10 +171,8 @@ def main() -> None:
                     - bpb["fats"] * bpb["sectors_per_fat"]
                     - bpb["root_entries"] * 32 // SECTOR)
     clusters = data_sectors // bpb["sectors_per_cluster"]
-    used = len(kernel) / ((bpb["reserved"] - 1) * SECTOR) * 100
-    print(f"  {args.output}: {DISK_SIZE_MIB} MiB, FAT16, {clusters} clusters de "
-          f"{bpb['sectors_per_cluster'] * SECTOR} B, kernel {len(kernel)} B "
-          f"({used:.0f}% da área reservada), {files} arquivos")
+    print(f"  {args.output}: {args.size} MiB, FAT16 \"{args.label}\", {clusters} clusters de "
+          f"{bpb['sectors_per_cluster'] * SECTOR} B{kernel_note}, {files} arquivos")
 
 
 if __name__ == "__main__":

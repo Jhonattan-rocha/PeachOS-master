@@ -54,6 +54,7 @@ int isr80h_command_sleep(struct task* task);
 int isr80h_command_poweroff(struct task* task);
 int isr80h_command_reboot(struct task* task);
 int isr80h_command_uname(struct task* task);
+int isr80h_command_diskinfo(struct task* task);
 
 int isr80h_command_print(struct task* task);
 int isr80h_command_getkey(struct task* task);

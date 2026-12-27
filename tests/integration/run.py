@@ -26,10 +26,13 @@ from peachos_vm import PeachVM, VMError  # noqa: E402
 TESTS = []
 
 
-def test(fn=None, *, qemu_args: tuple[str, ...] = ()):
-    """Registra um teste. `@test(qemu_args=(...))` muda a máquina virtual."""
+def test(fn=None, *, qemu_args: tuple[str, ...] = (), disks: dict | None = None):
+    """Registra um teste. `qemu_args` muda a máquina virtual; `disks` liga
+    discos extras por posição IDE: o nome de uma imagem do build
+    ("disk1.img") ou uma função que fabrica a imagem."""
     def register(f):
         f.qemu_args = list(qemu_args)
+        f.disks = dict(disks or {})
         TESTS.append(f)
         return f
     return register(fn) if fn else register
@@ -336,6 +339,83 @@ def cpu_sem_fxsave(vm: PeachVM) -> None:
     contains(vm.run("selftest malloc", timeout=60), "malloc   ok")
 
 
+def fsck_ok(image: Path) -> None:
+    fsck = subprocess.run(["fsck.fat", "-n", str(image)], capture_output=True, text=True)
+    expect(fsck.returncode == 0, f"fsck.fat encontrou problemas em {image.name}",
+           fsck.stdout + fsck.stderr)
+
+
+@test(disks={1: "disk1.img"})
+def segundo_disco(vm: PeachVM) -> None:
+    """1:/ no primário escravo, como no ./peach run. Os dois volumes têm um
+    setor 0 (o BPB) diferente: se o cache de setores não separasse os
+    discos, o 1:/ seria montado com o BPB do 0:/."""
+    contains(vm.output, '[ok] disco 0: FAT16 "PEACHOS", 32 MiB (primario, mestre)',
+             '[ok] disco 1: FAT16 "DADOS", 16 MiB (primario, escravo)')
+    contains(vm.run("disks"), "0:/", "PEACHOS", "1:/", "DADOS", "primario, escravo", "QEMU HARDDISK")
+    contains(vm.run("ls 1:/PKGS"), "hello-2.0.0-1.pkg", "shell-2.0.0-1.pkg")
+
+    vm.run("echo no disco um > 1:/nota.txt")
+    vm.run("echo no disco zero > 0:/nota.txt")
+    contains(vm.run("cat 1:/nota.txt"), "no disco um")
+    contains(vm.run("cat 0:/nota.txt"), "no disco zero")
+    vm.run("cd 1:/PKGS")
+    expect(vm.run("pwd").strip() == "1:/PKGS", "cd para o disco 1")
+    contains(vm.run("mv 1:/nota.txt 0:/movida.txt"), "discos diferentes")
+    vm.run("cp 1:/nota.txt 0:/copia.txt")
+    contains(vm.run("cat 0:/copia.txt"), "no disco um")
+
+    # Instalar a partir do outro disco: o pacote vem do 1:/, o diário e os
+    # arquivos ficam no 0:/.
+    contains(vm.run("pkg remove hello", timeout=30), "removido")
+    contains(vm.run("pkg install 1:/PKGS/hello-2.0.0-1.pkg", timeout=60), "hello 2.0.0-1 instalado")
+    contains(vm.run("hello"), "Ola do PeachOS")
+
+    desliga_e_confere_disco(vm)
+    fsck_ok(vm.disks[1])
+    env = {"MTOOLS_SKIP_CHECK": "1", "PATH": "/usr/bin:/bin"}
+    mtype = subprocess.run(["mtype", "-i", str(vm.disks[1]), "::/nota.txt"],
+                           capture_output=True, text=True, env=env)
+    expect(mtype.stdout == "no disco um\n", "mtype leu outro conteúdo", mtype.stdout + mtype.stderr)
+
+
+@test(disks={3: "disk1.img"})
+def disco_no_secundario_escravo(vm: PeachVM) -> None:
+    """O QEMU põe um CD-ROM (ATAPI) no secundário mestre, que o driver
+    ignora. O disco no secundário escravo vira o 1:/: a numeração segue a
+    ordem em que os discos aparecem."""
+    contains(vm.output, '[ok] disco 1: FAT16 "DADOS", 16 MiB (secundario, escravo)')
+    expect("disco 2" not in vm.output, "o CD-ROM não pode virar disco", vm.output)
+    contains(vm.run("ls 1:/PKGS"), "hello-2.0.0-1.pkg")
+
+
+def disco_zerado(path: Path) -> None:
+    with path.open("wb") as f:
+        f.truncate(4 * 1024 * 1024)
+
+
+def volume_cortado(path: Path) -> None:
+    """FAT16 de 16 MiB cortado para 8 MiB: o BPB promete setores que não existem."""
+    subprocess.run(["mkfs.fat", "-C", "-F", "16", "-n", "CORTADO", str(path), "16384"],
+                   check=True, capture_output=True)
+    with path.open("r+b") as f:
+        f.truncate(8 * 1024 * 1024)
+
+
+@test(disks={1: disco_zerado, 3: volume_cortado})
+def discos_sem_volume_valido(vm: PeachVM) -> None:
+    """Disco sem sistema de arquivos e volume maior que o disco: o boot
+    avisa, o disco aparece no `disks`, e o sistema segue normal."""
+    contains(vm.output,
+             "[aviso] disco 1: 4 MiB (primario, escravo), sem sistema de arquivos reconhecido",
+             "[fat16] disco 2: o volume diz ter 32768 setores, mas o disco tem 16384",
+             "[aviso] disco 2: 8 MiB (secundario, escravo), sem sistema de arquivos reconhecido")
+    contains(vm.run("ls 1:/"), "sistema de arquivos nao suportado")
+    contains(vm.run("ls 5:/"), "dispositivo inexistente")
+    contains(vm.run("disks"), "1:/", "2:/", "secundario, escravo")
+    contains(vm.run("ls 0:/"), "BIN")
+
+
 @test
 def pkg_sistema_instalado(vm: PeachVM) -> None:
     """O disco foi montado pelo pkg no Linux (--root): no PeachOS, o banco já
@@ -435,7 +515,8 @@ def main() -> int:
     failures = 0
     for fn in selected:
         began = time.monotonic()
-        vm = PeachVM(args.image, extra_args=fn.qemu_args)
+        disks = {i: args.image.parent / d if isinstance(d, str) else d for i, d in fn.disks.items()}
+        vm = PeachVM(args.image, extra_args=fn.qemu_args, disks=disks)
         try:
             vm.boot()
             fn(vm)

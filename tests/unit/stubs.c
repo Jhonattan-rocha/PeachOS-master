@@ -91,6 +91,17 @@ size_t kheap_allocation_size(void* ptr)
     return heap_allocation_size(&heap, ptr);
 }
 
+char stub_kprintf_last[512];
+
+int kprintf(const char* fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(stub_kprintf_last, sizeof(stub_kprintf_last), fmt, ap);
+    va_end(ap);
+    return n;
+}
+
 void panic(const char* fmt, ...)
 {
     va_list ap;

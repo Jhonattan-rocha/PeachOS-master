@@ -10,6 +10,7 @@
 #include "tests/unit/test.h"
 #include "tests/unit/stubs.h"
 #include "fs/file.h"
+#include "disk/disk.h"
 #include "status.h"
 #include "lib/string.h"
 #include <stdio.h>
@@ -513,6 +514,19 @@ TEST(no_leaks)
     CHECK_EQ(vfs_open_count(), 0);
 }
 
+/* O rótulo do volume vai para o disco, e um volume que diz ter mais setores
+ * que o disco (imagem truncada, BPB corrompido) não é montado: o driver
+ * leria e gravaria fora do disco. */
+TEST(label_and_volume_bigger_than_disk)
+{
+    CHECK_STR(disk_get(0)->label, "TESTE");
+    stub_kprintf_last[0] = '\0';
+    size_t before = test_heap_used_blocks();
+    CHECK_EQ(disk_mock_mount_sectors(32768), -1);   /* a imagem tem 65536 */
+    CHECK(strstr(stub_kprintf_last, "o volume diz ter 65536 setores, mas o disco tem 32768") != NULL);
+    CHECK_EQ(test_heap_used_blocks(), before);       /* a recusa não vaza o fat_private */
+}
+
 int main(void)
 {
     if (!mkdtemp(workdir))
@@ -539,6 +553,7 @@ int main(void)
     RUN(unlink_files_and_dirs);
     RUN(cross_check_with_mtools);
     RUN(no_leaks);
+    RUN(label_and_volume_bigger_than_disk);
     CHECK_EQ(test_heap_used_blocks(), baseline);
 
     disk_mock_unload();

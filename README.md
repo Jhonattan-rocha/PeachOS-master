@@ -73,6 +73,8 @@ No PeachOS, digite `help`. Para sair, `poweroff`.
   segundo plano, `Ctrl+C`, `kill`, códigos de saída. Cada processo tem os
   seus registradores de ponto flutuante (x87 e SSE). Um programa que falha
   morre sozinho, com a causa explicada.
+- **Discos**: detecção dos discos ATA nas quatro posições IDE (o `./peach
+  run` liga dois: `0:/` e `1:/`), cache de setores, limites conferidos.
 - **Arquivos**: VFS + FAT16 com nomes longos (VFAT, UTF-8), leitura,
   escrita, `append`, `mkdir`, `rm` e `mv` em qualquer nível, diretório atual
   e caminhos relativos, datas pelo relógio CMOS. O resultado passa no
@@ -110,16 +112,19 @@ Tudo em [`docs/`](docs/README.md):
 ## Qualidade
 
 - Compila com `-Wall -Wextra -Werror` (e mais) em `-O2`, sem nenhum aviso.
-- **1390 verificações unitárias**: o código do kernel, da libpeach e da
+- **1426 verificações unitárias**: o código do kernel, da libpeach e da
   libpkg roda no Linux em 32 bits sob AddressSanitizer e UBSan (heap,
   `malloc`, strings, `printf`, caminhos, ELF, terminal ANSI, FAT16, versões,
-  SHA-256, manifesto, tar, banco de pacotes, instalação e remoção). O driver
+  SHA-256, manifesto, tar, banco de pacotes, instalação e remoção, a camada
+  de disco sobre discos ATA de mentira). O driver
   FAT16 é testado contra imagens do `mkfs.fat` e conferido por `fsck.fat` e
   `mtools`; a instalação é derrubada por uma queda de energia simulada em
   **cada** passo, e os testes são validados por mutação (estragar o código
   de propósito precisa fazer algum teste falhar).
-- **24 testes de integração**: o sistema boota no QEMU e é operado pela
+- **27 testes de integração**: o sistema boota no QEMU e é operado pela
   serial, cobrindo arquivos, nomes longos, `mv`/`cp`, edição de linha,
+  discos em todas as posições IDE (inclusive sem volume ou com volume
+  cortado),
   processos, falhas, `Ctrl+C`, vazamento de memória, testes internos
   (`selftest`), FPU/SSE com dois processos disputando os registradores (e
   numa CPU sem FXSAVE), o `pkg` instalando, removendo e se recuperando de

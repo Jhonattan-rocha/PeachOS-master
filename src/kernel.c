@@ -12,6 +12,7 @@
 #include "idt/idt.h"
 #include "memory/heap/kheap.h"
 #include "memory/paging/paging.h"
+#include "disk/ata.h"
 #include "disk/disk.h"
 #include "fs/file.h"
 #include "isr80h/isr80h.h"
@@ -60,6 +61,29 @@ static void boot_step(const char* what)
     kprintf("%s\n", what);
 }
 
+/* "[ok] disco 1: FAT16 "DADOS", 16 MiB (primario, escravo)" */
+static void boot_disk(const struct disk* disk)
+{
+    uint32_t mib = disk->sectors / (1024 * 1024 / PEACHOS_SECTOR_SIZE);
+    const char* where = disk->ata ? ata_position_name(disk->ata->position) : "?";
+    if (disk->filesystem)
+    {
+        kprintf_color(VGA_COLOR(VGA_LIGHT_GREEN, VGA_BLACK), "  [ok] ");
+        kprintf("disco %d: %s", disk->id, disk->filesystem->name);
+        if (disk->label[0])
+        {
+            kprintf(" \"%s\"", disk->label);
+        }
+        kprintf(", %u MiB (%s)\n", (unsigned)mib, where);
+    }
+    else
+    {
+        kprintf_color(VGA_COLOR(VGA_YELLOW, VGA_BLACK), "  [aviso] ");
+        kprintf("disco %d: %u MiB (%s), sem sistema de arquivos reconhecido\n", disk->id,
+                (unsigned)mib, where);
+    }
+}
+
 void kernel_main(void)
 {
     /* GDT e TSS primeiro: tudo depois depende dos seletores certos. */
@@ -96,12 +120,14 @@ void kernel_main(void)
     fs_init();
     disk_search_and_init();
     struct disk* disk0 = disk_get(0);
-    if (!disk0->filesystem)
+    if (!disk0 || !disk0->filesystem)
     {
         panic("nenhum sistema de arquivos reconhecido no disco 0");
     }
-    kprintf_color(VGA_COLOR(VGA_LIGHT_GREEN, VGA_BLACK), "  [ok] ");
-    kprintf("disco 0: %s\n", disk0->filesystem->name);
+    for (int i = 0; i < disk_count(); i++)
+    {
+        boot_disk(disk_get(i));
+    }
 
     /* Diretório do kernel: identidade nos 4 GiB, acesso só para o ring 0. */
     kernel_chunk = paging_new_4gb(PAGING_IS_WRITEABLE | PAGING_IS_PRESENT);
