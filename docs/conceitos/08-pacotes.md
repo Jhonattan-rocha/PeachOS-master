@@ -6,14 +6,19 @@
 > implementados**.
 
 ```
-0:/> pkg remove hello
-hello 2.0.0-1 removido
-0:/> hello
-hello: comando nao encontrado (digite 'help')
-0:/> pkg install 0:/VAR/CACHE/PKG/hello-2.0.0-1.pkg
-hello 2.0.0-1 instalado
-0:/> pkg owns 0:/BIN/hello.elf
-0:/BIN/hello.elf pertence a hello
+0:/> pkg update
+pkg: base: 9 pacote(s) em 1:/REPO
+0:/> pkg install frase
+pkg: plano: frase-dados 1.0.0-1, frase 1.0.0-1
+pkg: baixando frase-dados-1.0.0-1.pkg de 1:/REPO
+pkg: frase-dados 1.0.0-1 instalado
+pkg: baixando frase-1.0.0-1.pkg de 1:/REPO
+pkg: frase 1.0.0-1 instalado
+0:/> frase
+Devagar se vai ao longe.
+0:/> pkg remove frase-dados
+pkg: dependencia: 'frase-dados' e necessario para: frase
+[pkg terminou com codigo 1]
 0:/> pkg remove pkg
 pkg: operacao recusada: 'pkg' e essencial para o sistema (use --force se tiver certeza)
 [pkg terminou com codigo 1]
@@ -271,7 +276,62 @@ Assim, desde o primeiro boot o banco sabe de quem é cada arquivo, e o que o
 build grava é exatamente o que o `pkg` do PeachOS gravaria: **é o mesmo
 código C**.
 
-## 8.9 A `libpkg`
+Nem todo pacote vem instalado. O `IMAGE_SET` do Makefile diz quais vão para
+o disco 0 (`base shell pkg hello blank crash selftest`). **Todos** vão para o
+repositório no disco 1 (8.9), e os outros (`frase`, `frase-dados`) se
+instalam com `pkg install`. Pacotes sem código, como o `base` e o
+`frase-dados`, ficam em `packages/NOME/` (receita + `files/`).
+
+## 8.9 Repositórios
+
+Formatos e motivos: [decisão D11](../design/gerenciador-de-pacotes.md#d11--repositórios-o-index-e-o-repos).
+
+```
+0:/ETC/PKG/REPOS             de onde vêm os pacotes          ┐
+  [base]                                                     │ configuração
+  origin = 1:/REPO                                           ┘ (do pacote pkg)
+
+1:/REPO/INDEX                o que o repositório tem         ┐
+1:/REPO/frase-1.0.0-1.pkg    os pacotes                      ┘ o disco 1
+
+0:/VAR/LIB/PKG/SYNC/base     cópia validada do INDEX         ┐
+0:/VAR/CACHE/PKG/*.pkg       pacotes baixados e conferidos   ┘ o pkg mantém
+```
+
+O `INDEX` é texto: um cabeçalho e, para cada pacote, o `.PKGINFO` dele
+inteiro mais `repo_file`, `repo_size` e `repo_checksum`
+(`cat 1:/REPO/INDEX` mostra). É gerado pelo `tools/mkrepo.py`.
+
+**`pkg update`** baixa o `INDEX` de cada repositório, **valida o arquivo
+inteiro** e só então troca a cópia em `SYNC/`. Um índice quebrado, ou de
+outro repositório, é recusado e a cópia antiga continua valendo. Um
+repositório fora do ar não impede os outros.
+
+**`pkg install NOME`**:
+
+1. **Plano.** O pacote e as dependências que faltam, dependências primeiro
+   (busca em profundidade). Uma dependência já satisfeita por um instalado,
+   ou por algo que já está no plano, não entra. Para cada uma, vale o
+   primeiro repositório que a **satisfaz**: se o `base` tem `libfoo 2.0` e
+   o `extra` tem a `3.0`, `libfoo>=3.0` pega a do `extra`. `pkg install sh`
+   aceita um pacote que forneça `sh`.
+2. **Conferência do plano inteiro, sem baixar nada**: arquitetura, ABI e
+   conflitos declarados (com os instalados, nos dois sentidos, e entre os
+   pacotes do plano). Dependência que nenhum repositório tem e ciclos
+   (`ciclo-a -> ciclo-b -> ciclo-a`) também param aqui.
+3. **Baixar**: para `VAR/CACHE/PKG/`, com o SHA-256 e o tamanho conferidos
+   contra o índice. Um pacote que já está no cache e confere não é baixado
+   de novo; um que não confere é.
+4. **Instalar**, um por vez, cada um com a sua transação (8.6, 8.7).
+
+**`pkg search [TEXTO]`** procura no nome e na descrição e marca o que já
+está instalado. **`pkg info NOME`** de um pacote não instalado mostra o que
+o repositório diz.
+
+O exemplo do repositório é o `frase` (um provérbio ao acaso), que depende
+do `frase-dados` (os provérbios, em `0:/SHARE/frase/frases.txt`).
+
+## 8.10 A `libpkg`
 
 ```
 programs/pkg/
@@ -285,7 +345,12 @@ programs/pkg/
     archive.c        leitor de tar em fluxo
     package.c        .FILES e o pacote verificado
     db.c             banco de instalados
+    installed.c      os instalados carregados para as conferências
     transaction.c    install, remove, check e a recuperação (8.6, 8.7)
+    repo.c           REPOS, INDEX e o que os repositórios oferecem (8.9)
+    resolve.c        o plano: dependências, conflitos, arch/ABI
+    sync.c           update e install NOME
+    source.c         de onde vêm os arquivos (hoje: diretório local)
     fs.c             mkdir -p, rm -r, ler/gravar arquivo inteiro
     os.h             mkdir/remove/rename/stat/listdir
   os_peachos.c       os.h sobre as syscalls do PeachOS
@@ -298,14 +363,17 @@ ASan, contra pacotes gerados pelo `mkpkg.py`, e é ele que monta a imagem. A
 camada `os.h` reproduz no Linux a semântica do PeachOS onde elas diferem:
 `rename` nunca sobrescreve, e apagar diretório não vazio dá o mesmo erro.
 
-## 8.10 Usando
+## 8.11 Usando
 
 | Comando | Faz |
 |---|---|
-| `pkg install ARQUIVO.pkg [--force]` | instala (`--force`: sobrescreve arquivo sem dono) |
+| `pkg update` | atualiza os índices dos repositórios |
+| `pkg install NOME...` | instala dos repositórios, com as dependências |
+| `pkg install ARQUIVO.pkg [--force]` | instala um arquivo (`--force`: sobrescreve arquivo sem dono) |
+| `pkg search [TEXTO]` | procura nos repositórios |
 | `pkg remove NOME [--force]` | remove (`--force`: mesmo essencial ou com dependentes) |
 | `pkg list` | os instalados, em ordem alfabética |
-| `pkg info NOME` ou `pkg info ARQUIVO.pkg` | o manifesto de um instalado ou de um arquivo |
+| `pkg info NOME` ou `pkg info ARQUIVO.pkg` | o manifesto de um pacote (instalado ou do repositório) ou de um arquivo |
 | `pkg files NOME` | os arquivos de um instalado |
 | `pkg owns CAMINHO` | qual pacote instalou o arquivo |
 | `pkg check [NOME]` | confere os arquivos instalados (SHA-256) |
@@ -315,21 +383,29 @@ camada `os.h` reproduz no Linux a semântica do PeachOS onde elas diferem:
 No Linux, o mesmo comando com `--root DIR`
 (`build/host/pkg --root build/root list`).
 
-**Criar um pacote** fora do build:
+**Criar um pacote e um repositório** fora do build:
 
 ```sh
 python3 tools/mkpkg.py --name meu-jogo --version 0.1.0-1 \
     --description "Jogo da velha" --depend base \
     --file BIN/velha.elf=build/strip/velha.elf \
     -o build/pkgs/meu-jogo.pkg
+python3 tools/mkrepo.py --name base --output build/repo build/pkgs/*.pkg
 ```
 
 A saída é reproduzível: datas fixas, dono 0 e ordem alfabética.
 
-## 8.11 Limitações conhecidas
+## 8.12 Limitações conhecidas
 
 - **Sem `upgrade`**: instalar outra versão de um pacote instalado é recusado;
-  hoje é `remove` e depois `install`. Vem na etapa 3, junto do repositório.
+  hoje é `remove` e depois `install`. É o próximo passo da etapa 3.
+- **Sem assinatura**: o índice garante que o pacote é o que o índice diz
+  (SHA-256), mas nada garante quem escreveu o índice. O `INDEX.SIG`
+  (ed25519) está reservado para quando os pacotes vierem pela rede.
+- **O plano não é atômico**: cada pacote é uma transação. Tudo o que dá para
+  conferir sem baixar é conferido antes, mas um conflito de **arquivo** no
+  terceiro pacote deixa os dois primeiros instalados (são válidos sozinhos,
+  e a mensagem diz quais foram).
 - **Sem scripts de instalação** (`.INSTALL`): o nome está reservado.
 - **O `rename` do FAT16 não é atômico no nível do disco**: ele grava a
   entrada nova e depois apaga a antiga (para o arquivo nunca sumir). Uma

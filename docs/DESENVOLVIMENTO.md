@@ -39,13 +39,16 @@ programs/pkg/ (compilado para o Linux) ──► build/host/pkg                 
                                                ▼
                                          build/os.img          (0:/)
 
-build/root/VAR/CACHE/PKG ──► mkimage.py --label DADOS ──► build/disk1.img  (1:/PKGS)
+build/pkgs/*.pkg (todos) ──► mkrepo.py ──► build/repo ──► mkimage.py --label DADOS
+                                                              ──► build/disk1.img  (1:/REPO)
 ```
 
 O disco não recebe uma cópia "na mão" dos programas: ele é o resultado de
-**instalar os pacotes** com o mesmo código do `pkg` que roda no PeachOS. Para
-o PeachOS ganhar um programa novo, basta criar `programs/NOME/` com o código
-e o `package.info` (veja [programas](conceitos/07-programas.md)).
+**instalar os pacotes** do `IMAGE_SET` (Makefile) com o mesmo código do
+`pkg` que roda no PeachOS. Todos os pacotes, inclusive os que não vêm
+instalados, vão para o repositório do disco 1. Para o PeachOS ganhar um
+programa novo, basta criar `programs/NOME/` com o código e o
+`package.info` (veja [programas](conceitos/07-programas.md)).
 
 ## Estrutura do repositório
 
@@ -79,9 +82,10 @@ programs/                userland: cada pasta (menos stdlib) é um programa
   pkg/                   gerenciador de pacotes (lib/ = libpkg; host/ = só Linux)
   */package.info         receita do pacote de cada programa
   user.ld                linker script dos programas
-packages/base/           o pacote base: diretórios do sistema e files/ (0:/DOCS...)
-tools/                   mkpkg.py (pacotes), mkroot.py (raiz do disco via pkg),
-                         mkimage.py (imagem de disco), gdbinit
+packages/NOME/           pacotes sem código (receita + files/): base, frase-dados
+tools/                   mkpkg.py (pacotes), mkrepo.py (repositório),
+                         mkroot.py (raiz do disco via pkg),
+                         mkimage.py (imagens de disco), gdbinit
 tests/unit/              testes de host (ASan/UBSan)
 tests/integration/       testes no QEMU via serial
 docs/                    esta documentação

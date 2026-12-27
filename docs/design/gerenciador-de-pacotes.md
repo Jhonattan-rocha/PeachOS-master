@@ -1,7 +1,8 @@
 # Desenho: gerenciador de pacotes
 
-> Status: **aceito** (2026-11-28). Etapa 2 implementada (seção 6); as
-> mudanças em relação ao plano estão marcadas com **Mudou na implementação**.
+> Status: **aceito** (2026-11-28). Etapa 2 e o índice da etapa 3
+> implementados (seção 6); as mudanças em relação ao plano estão marcadas
+> com **Mudou na implementação**.
 
 ## 1. Como decidir: portas de mão única e de mão dupla
 
@@ -19,7 +20,7 @@ separe dois tipos de decisão:
   são tomadas **agora**, mesmo que a versão 1 só implemente uma parte delas,
   e precisam ter espaço reservado para crescer.
 
-Este documento fixa as de mão única (D1–D10). A seção 6 diz o que cada etapa
+Este documento fixa as de mão única (D1–D11). A seção 6 diz o que cada etapa
 implementa.
 
 ## 2. Objetivos e não objetivos
@@ -30,8 +31,8 @@ local, de um disco de repositório e, depois, pela rede; nunca deixar o
 sistema num estado inconsistente se faltar energia no meio.
 
 **Fora do escopo (por enquanto):** bibliotecas compartilhadas (os programas
-são estáticos), compilar a partir do código-fonte dentro do PeachOS, vários
-repositórios com prioridade.
+são estáticos), compilar a partir do código-fonte dentro do PeachOS,
+prioridades entre repositórios além de "vale o primeiro" (D11).
 
 ## 3. Pré-requisitos no sistema
 
@@ -250,21 +251,92 @@ compilado (P2). O `pkg` pergunta ao kernel (`SYS_UNAME`) e recusa pacotes que
 precisem de uma ABI mais nova. `arch = i686` já está no manifesto para o dia
 em que existir outra arquitetura.
 
+### D11 — Repositórios: o `INDEX` e o `REPOS`
+
+Decidido na etapa 3 (era a primeira pergunta em aberto da seção 7).
+
+**Um repositório é um diretório** com o índice e os pacotes:
+
+```
+1:/REPO/
+  INDEX                      o índice
+  INDEX.SIG                  (reservado: assinatura ed25519, D7)
+  frase-1.0.0-1.pkg          os pacotes, como nome-versão.pkg
+  ...
+```
+
+**O `INDEX` é texto**, em blocos separados por linha em branco:
+
+```
+index = 1                        ← cabeçalho: formato do índice e nome
+repo = base
+
+format = 1                       ← o .PKGINFO de frase-1.0.0-1.pkg, inteiro
+name = frase
+version = 1.0.0-1
+arch = i686
+abi = 1
+depend = frase-dados
+repo_file = frase-1.0.0-1.pkg    ← o índice acrescenta 3 chaves
+repo_size = 33792
+repo_checksum = sha256:9f2c...
+```
+
+- **Cada bloco é um `.PKGINFO` de verdade**, copiado do pacote. O leitor é o
+  mesmo, e um campo novo no manifesto aparece no índice sem mudar nada.
+- As chaves `repo_*` são do índice: **nenhum `.PKGINFO` pode usá-las** (o
+  `mkrepo.py` recusa). Como o leitor de manifesto ignora chaves
+  desconhecidas, elas não atrapalham.
+- O checksum leva o algoritmo no valor (`sha256:`). Trocar de algoritmo um
+  dia não muda o formato; um `pkg` antigo recusa o que não conhece.
+- `index` maior que o conhecido é recusado; chaves desconhecidas são
+  ignoradas, no cabeçalho e nos blocos.
+- **Por que texto e não um tar** (como o `repo.db` do pacman, que era a
+  ideia da seção 7): pelo mesmo motivo do banco (D6). Dá para ler com `cat`
+  no PeachOS, um bloco por vez cabe em pouca memória, e o tar só ajudaria
+  se o índice carregasse outros arquivos por pacote (listas de arquivos).
+  Se isso um dia fizer falta, vai num arquivo separado (`FILES`), sem
+  mexer no `INDEX`.
+
+**A configuração fica em `0:/ETC/PKG/REPOS`**, uma seção por repositório:
+
+```
+[base]
+origin = 1:/REPO
+```
+
+- A ordem das seções é a prioridade: quando dois repositórios têm o mesmo
+  pacote, vale o primeiro. Para uma dependência com versão (`libfoo>=3.0`),
+  o primeiro que **satisfaz** vale.
+- `origin` é onde o `source` busca (seção 5). Hoje, um diretório; depois,
+  `tftp://` e `http://`. O formato não muda.
+- O arquivo é configuração do pacote `pkg` (`backup`): editado pelo
+  usuário, sobrevive a uma reinstalação (`.pkgsave`).
+
+**O `pkg` só lê cópias locais.** `pkg update` baixa cada `INDEX`, valida o
+arquivo inteiro e só então o guarda em `0:/VAR/LIB/PKG/SYNC/<repo>`. Um
+índice quebrado nunca substitui um bom. Os pacotes baixados ficam em
+`0:/VAR/CACHE/PKG/` e são conferidos contra o `repo_checksum` antes de
+instalar.
+
 ## 5. Arquitetura do código
 
 ```
-pkg (comando)              install · remove · list · info · files · owns · check · verify
+pkg (comando)              update · install · remove · list · search · info · files · owns · check · verify
  └─ libpkg
      ├─ manifest   .PKGINFO: ler, validar, escrever
      ├─ version    vercmp (D4)
      ├─ archive    leitor tar ustar em fluxo (próximo membro, ler dados)
      ├─ sha256     integridade (D7)
      ├─ db         banco de instalados (D6), com migração por FORMAT
+     ├─ installed  os instalados carregados para as conferências
+     ├─ repo       REPOS e INDEX (D11), o conjunto do que há nos repositórios
      ├─ transaction  instalar/remover/conferir com diário (D8)
      ├─ fs         mkdir -p, rm -r sobre os.h
-     ├─ resolve    dependências e conflitos          (etapa 3)
-     └─ source     de onde vêm os pacotes: interface com implementações
-                   arquivo local · disco de repositório · TFTP (etapas 2–4)
+     ├─ resolve    o plano: dependências primeiro, conflitos, arch/ABI
+     ├─ sync       update e install NOME (plano → baixar → instalar)
+     └─ source     de onde vêm os arquivos: interface com implementações
+                   diretório local (outro disco) · TFTP · HTTP (etapa 4)
  └─ os.h  arquivos/diretórios: libpeach (PeachOS) ou POSIX (Linux)
 ```
 
@@ -284,14 +356,18 @@ devolver um nome longo, e a struct antiga tinha 13 bytes.
 | **2c** | `libpkg`: manifest, version, archive, sha256, db; testes no host ✅ | D1–D4, D6, D7 |
 | **2d** | receitas `package.info`; `pkg` no host; imagem montada pelo `pkg --root` ✅ | D5, D9 |
 | **2e** | `pkg` no PeachOS: `install ARQUIVO`, `remove`, `list`, `info`, `files`, `owns`, `check`, `verify` ✅ | D8 (com diário) |
-| **3** | disco de repositório, índice, `update`/`install NOME`/`upgrade`, resolver dependências | D7 (índice) |
+| **3** | disco de repositório ✅, índice, `update`, `install NOME`, `search`, dependências ✅; `upgrade` e assinatura ⬜ | D7, D11 |
 | **4** | origem TFTP pela rede | `source` |
 
 ## 7. Perguntas em aberto
 
-- **Formato do índice do repositório** (etapa 3): provavelmente um tar com o
-  `.PKGINFO` de cada pacote mais tamanho e SHA-256, como o `repo.db` do
-  pacman. Isso reaproveita o leitor de tar e o de manifesto.
+- ~~**Formato do índice do repositório**~~: decidido em D11 (texto, não
+  tar).
+- **Instalar vários pacotes numa transação só**: hoje cada pacote do plano
+  é uma transação. Se o terceiro de três falhar num conflito de arquivo (o
+  único que não dá para conferir antes de baixar), os dois primeiros ficam.
+  Eles são válidos sozinhos, mas o ideal é o plano inteiro ou nada, e isso
+  exige um diário com vários pacotes.
 - **Scripts de instalação** (`.INSTALL`): úteis, mas exigem pensar em
   segurança. O membro fica reservado e o comportamento fica para depois.
 - **Atualizar o shell em uso:** o executável já está carregado na memória,

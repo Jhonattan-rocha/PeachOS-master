@@ -32,10 +32,11 @@
 
 3. `./peach build`. O Makefile trata toda pasta de `programs/` (menos
    `stdlib`) como um programa: compila, liga com a libpeach, empacota em
-   `build/pkgs/contar.pkg` e o `pkg` o instala em `0:/BIN/contar.elf` (veja
-   [pacotes](08-pacotes.md#88-como-o-disco-é-montado)).
-4. `./peach run` e, no shell, `contar 10`. `pkg info contar` mostra a
-   receita, e `pkg remove contar` tira o programa do sistema.
+   `build/pkgs/contar.pkg` e põe no repositório (`1:/REPO`). Veja
+   [pacotes](08-pacotes.md#88-como-o-disco-é-montado).
+4. `./peach run` e, no shell, `pkg update` e `pkg install contar`. Para o
+   programa já vir instalado no disco, acrescente `contar` ao `IMAGE_SET` do
+   Makefile. `pkg remove contar` tira o programa do sistema.
 
 ## 7.2 O formato ELF
 
@@ -221,4 +222,5 @@ shell. O GDB para no `main` do programa, mostrando o código-fonte.
 | `blank` | demonstração de multitarefa (do curso): `blank A &`, `blank B &`, `ps`, `kill` |
 | `crash` | provoca falhas de propósito para ver o isolamento: `null`, `kernel`, `write`, `div`, `priv`, `int`, `fpu`, `sse` |
 | `selftest` | testes que rodam dentro do PeachOS (`selftest malloc`, `files`, `fpu`); usado pelos testes de integração |
-| `pkg` | gerenciador de pacotes: `install`, `remove`, `list`, `info`, `files`, `owns`, `check`...; veja [pacotes](08-pacotes.md) |
+| `pkg` | gerenciador de pacotes: `update`, `install`, `remove`, `list`, `search`, `info`...; veja [pacotes](08-pacotes.md) |
+| `frase` | um provérbio ao acaso. **Não vem instalado**: `pkg install frase` (traz o `frase-dados`) |

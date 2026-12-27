@@ -86,11 +86,13 @@ No PeachOS, digite `help`. Para sair, `poweroff`.
   cores ANSI, `mv`/`cp`, redirecionamento `>`/`>>` e `&`, e os programas
   `hello`, `blank`, `crash` e `selftest`.
 - **Pacotes**: tudo no disco é instalado pelo `pkg`, até o sistema base.
-  `pkg install`/`remove`/`list`/`info`/`files`/`owns`/`check`, com
-  dependências, conflitos, pacotes essenciais, SHA-256 de cada arquivo e
-  um diário de transações: uma queda de energia no meio de uma instalação
-  deixa o pacote inteiro ou ausente, nunca pela metade. O mesmo código C
-  roda no PeachOS e no Linux, onde monta a imagem de disco.
+  Um repositório no segundo disco (`pkg update`, `pkg install frase`
+  instala o programa e a dependência dele), `remove`/`list`/`search`/
+  `info`/`files`/`owns`/`check`, conflitos, pacotes essenciais, SHA-256 de
+  cada pacote e de cada arquivo, e um diário de transações: uma queda de
+  energia no meio de uma instalação deixa o pacote inteiro ou ausente, nunca
+  pela metade. O mesmo código C roda no PeachOS e no Linux, onde monta a
+  imagem de disco.
 
 ## Documentação
 
@@ -112,23 +114,23 @@ Tudo em [`docs/`](docs/README.md):
 ## Qualidade
 
 - Compila com `-Wall -Wextra -Werror` (e mais) em `-O2`, sem nenhum aviso.
-- **1426 verificações unitárias**: o código do kernel, da libpeach e da
+- **1580 verificações unitárias**: o código do kernel, da libpeach e da
   libpkg roda no Linux em 32 bits sob AddressSanitizer e UBSan (heap,
-  `malloc`, strings, `printf`, caminhos, ELF, terminal ANSI, FAT16, versões,
-  SHA-256, manifesto, tar, banco de pacotes, instalação e remoção, a camada
-  de disco sobre discos ATA de mentira). O driver
-  FAT16 é testado contra imagens do `mkfs.fat` e conferido por `fsck.fat` e
-  `mtools`; a instalação é derrubada por uma queda de energia simulada em
-  **cada** passo, e os testes são validados por mutação (estragar o código
-  de propósito precisa fazer algum teste falhar).
-- **27 testes de integração**: o sistema boota no QEMU e é operado pela
+  `malloc`, strings, `printf`, caminhos, ELF, terminal ANSI, FAT16, a camada
+  de disco sobre discos ATA de mentira, versões, SHA-256, manifesto, tar,
+  banco de pacotes, instalação e remoção, repositórios e resolução de
+  dependências). O driver FAT16 é testado contra imagens do `mkfs.fat` e
+  conferido por `fsck.fat` e `mtools`; a instalação é derrubada por uma
+  queda de energia simulada em **cada** passo, e os testes são validados por
+  mutação (estragar o código de propósito precisa fazer algum teste falhar).
+- **28 testes de integração**: o sistema boota no QEMU e é operado pela
   serial, cobrindo arquivos, nomes longos, `mv`/`cp`, edição de linha,
   discos em todas as posições IDE (inclusive sem volume ou com volume
-  cortado),
-  processos, falhas, `Ctrl+C`, vazamento de memória, testes internos
-  (`selftest`), FPU/SSE com dois processos disputando os registradores (e
-  numa CPU sem FXSAVE), o `pkg` instalando, removendo e se recuperando de
-  queda de energia, e a consistência do disco depois de desligar.
+  cortado), processos, falhas, `Ctrl+C`, vazamento de memória, testes
+  internos (`selftest`), FPU/SSE com dois processos disputando os
+  registradores (e numa CPU sem FXSAVE), o `pkg` instalando do repositório
+  com dependências, removendo e se recuperando de queda de energia, e a
+  consistência dos discos depois de desligar.
 - CI no GitHub Actions com a mesma imagem Docker.
 
 ## Licença
