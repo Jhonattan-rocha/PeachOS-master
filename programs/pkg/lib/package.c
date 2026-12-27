@@ -1,4 +1,5 @@
 #include "package.h"
+#include "fs.h"
 
 /* ---- .FILES ------------------------------------------------------------ */
 
@@ -169,37 +170,15 @@ int pkg_filelist_parse(const char* text, size_t len, struct pkg_filelist* out)
 
 int pkg_filelist_load(const char* path, struct pkg_filelist* out)
 {
-    FILE* f = fopen(path, "rb");
-    if (!f)
+    memset(out, 0, sizeof(*out));
+    char* text;
+    size_t len;
+    int res = pkg_fs_read_all(path, PKG_META_MAX, &text, &len);
+    if (res == PKG_OK)
     {
-        return pkg_fail(PKG_ENOENT, "nao foi possivel abrir %s", path);
+        res = pkg_filelist_parse(text, len, out);
+        free(text);
     }
-    size_t cap = 4096, len = 0;
-    char* text = malloc(cap);
-    size_t n;
-    while (text && (n = fread(text + len, 1, cap - len, f)) > 0)
-    {
-        len += n;
-        if (len == cap)
-        {
-            char* bigger = realloc(text, cap * 2);
-            if (!bigger)
-            {
-                free(text);
-                text = NULL;
-                break;
-            }
-            text = bigger;
-            cap *= 2;
-        }
-    }
-    fclose(f);
-    if (!text)
-    {
-        return pkg_fail(PKG_ENOMEM, "sem memoria lendo %s", path);
-    }
-    int res = pkg_filelist_parse(text, len, out);
-    free(text);
     return res;
 }
 
@@ -259,7 +238,7 @@ static int expect_member(struct pkg_package* pkg, const char* name, char** text,
         return pkg_fail(PKG_EFORMAT, "pacote invalido: o membro '%s' precisa vir %s", name,
                         strcmp(name, ".PKGINFO") == 0 ? "primeiro" : "logo depois do .PKGINFO");
     }
-    if (entry.size > 256 * 1024)
+    if (entry.size >= PKG_META_MAX)
     {
         return pkg_fail(PKG_EFORMAT, "%s grande demais", name);
     }

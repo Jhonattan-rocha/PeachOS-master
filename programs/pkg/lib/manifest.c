@@ -1,4 +1,5 @@
 #include "manifest.h"
+#include "fs.h"
 #include "version.h"
 
 int pkg_list_add(struct pkg_list* list, const char* item)
@@ -94,7 +95,8 @@ enum
 {
     SEEN_FORMAT = 1 << 0,
     SEEN_ABI = 1 << 1,
-    SEEN_TEXT = 1 << 2,   /* + índice em text_fields */
+    SEEN_ESSENTIAL = 1 << 2,
+    SEEN_TEXT = 1 << 3,   /* + índice em text_fields */
 };
 
 static int apply(struct pkg_manifest* m, const char* key, const char* value, int line, unsigned* seen)
@@ -112,6 +114,21 @@ static int apply(struct pkg_manifest* m, const char* key, const char* value, int
         {
             return pkg_fail(PKG_EFORMAT, "linha %d: '%s' precisa ser um numero", line, key);
         }
+        return PKG_OK;
+    }
+
+    if (strcmp(key, "essential") == 0)
+    {
+        if (*seen & SEEN_ESSENTIAL)
+        {
+            return pkg_fail(PKG_EFORMAT, "linha %d: chave 'essential' repetida", line);
+        }
+        *seen |= SEEN_ESSENTIAL;
+        if (strcmp(value, "yes") != 0 && strcmp(value, "no") != 0)
+        {
+            return pkg_fail(PKG_EFORMAT, "linha %d: 'essential' deve ser yes ou no", line);
+        }
+        m->essential = value[0] == 'y';
         return PKG_OK;
     }
 
@@ -265,20 +282,15 @@ int pkg_manifest_parse(const char* text, size_t len, struct pkg_manifest* out)
 
 int pkg_manifest_load(const char* path, struct pkg_manifest* out)
 {
-    FILE* f = fopen(path, "rb");
-    if (!f)
+    char* text;
+    size_t len;
+    int res = pkg_fs_read_all(path, PKG_META_MAX, &text, &len);
+    if (res == PKG_OK)
     {
-        return pkg_fail(PKG_ENOENT, "nao foi possivel abrir %s", path);
+        res = pkg_manifest_parse(text, len, out);
+        free(text);
     }
-    static char text[8192];
-    size_t len = fread(text, 1, sizeof(text), f);
-    bool too_big = len == sizeof(text);
-    fclose(f);
-    if (too_big)
-    {
-        return pkg_fail(PKG_EFORMAT, "%s: manifesto maior que %u bytes", path, (unsigned)sizeof(text));
-    }
-    return pkg_manifest_parse(text, len, out);
+    return res;
 }
 
 /* ---- Escrita ----------------------------------------------------------- */
@@ -301,6 +313,10 @@ int pkg_manifest_write(const struct pkg_manifest* m, FILE* out)
     if (m->url[0])
     {
         fprintf(out, "url = %s\n", m->url);
+    }
+    if (m->essential)
+    {
+        fprintf(out, "essential = yes\n");
     }
 
     const struct { const char* key; const struct pkg_list* list; } lists[] = {

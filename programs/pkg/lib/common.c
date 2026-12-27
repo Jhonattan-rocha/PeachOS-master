@@ -1,7 +1,7 @@
 #include "pkg.h"
 #include <stdarg.h>
 
-static char detail[256];
+static char detail[512];
 
 const char* pkg_strerror(int error)
 {
@@ -18,8 +18,39 @@ const char* pkg_strerror(int error)
     case PKG_EEXIST:       return "ja existe";
     case PKG_ECONFLICT:    return "conflito";
     case PKG_EPATH:        return "caminho invalido no pacote";
+    case PKG_EDEPEND:      return "dependencia";
+    case PKG_EPERM:        return "operacao recusada";
+    case PKG_EINCOMPATIBLE: return "incompativel com este sistema";
     default:               return "erro desconhecido";
     }
+}
+
+int pkg_fail_wrap(int error, const char* fmt, ...)
+{
+    /* O detalhe anterior é copiado antes: formatar em cima dele mesmo
+     * (vsnprintf com origem = destino) seria comportamento indefinido. */
+    char previous[sizeof(detail)];
+    snprintf(previous, sizeof(previous), "%s", detail);
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(detail, sizeof(detail), fmt, ap);
+    va_end(ap);
+    /* ": anterior", cortado se não couber */
+    if (previous[0] && n >= 0 && (size_t)n + 3 < sizeof(detail))
+    {
+        size_t pos = (size_t)n;
+        detail[pos++] = ':';
+        detail[pos++] = ' ';
+        size_t len = strlen(previous);
+        size_t room = sizeof(detail) - pos - 1;
+        if (len > room)
+        {
+            len = room;
+        }
+        memcpy(detail + pos, previous, len);
+        detail[pos + len] = '\0';
+    }
+    return error;
 }
 
 const char* pkg_error_detail(void)

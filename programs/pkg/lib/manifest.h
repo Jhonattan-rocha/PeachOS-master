@@ -18,6 +18,9 @@
  *   - chave desconhecida → ignorada (campos novos não quebram versões antigas);
  *   - chave de valor único repetida → erro;
  *   - `depend`, `conflict`, `provide` e `backup` podem repetir (listas).
+ *
+ * `essential = yes` (acrescentado depois do formato 1 sem mudar o format,
+ * exatamente por causa da regra acima): o pkg recusa remover sem --force.
  */
 
 #include "pkg.h"
@@ -42,6 +45,7 @@ struct pkg_manifest
     char description[256];
     char license[64];
     char url[128];
+    bool essential;          /* `essential = yes`: o sistema não funciona sem ele */
     struct pkg_list depends;
     struct pkg_list conflicts;
     struct pkg_list provides;

@@ -47,4 +47,11 @@ int pkg_db_add(struct pkg_db* db, const char* manifest_text, size_t manifest_len
 /** Tira o pacote do banco (não apaga os arquivos dele; isso é da transação). */
 int pkg_db_remove(struct pkg_db* db, const char* name);
 
+/**
+ * Tira o pacote do banco MOVENDO o registro (PKGINFO + FILES) para @p dest,
+ * num único rename. É o ponto de confirmação da remoção (transaction.c):
+ * o registro movido vira o diário que diz o que falta apagar.
+ */
+int pkg_db_detach(struct pkg_db* db, const char* name, const char* dest);
+
 #endif

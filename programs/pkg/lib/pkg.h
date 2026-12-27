@@ -20,6 +20,7 @@
 #define PKG_NAME_MAX     64
 #define PKG_VERSION_MAX  64
 #define PKG_PATH_MAX     256
+#define PKG_META_MAX     (256 * 1024)   /* limite de .PKGINFO e .FILES */
 
 enum pkg_error
 {
@@ -34,6 +35,9 @@ enum pkg_error
     PKG_EEXIST = -8,        /* já existe                                  */
     PKG_ECONFLICT = -9,     /* conflito com outro pacote ou arquivo       */
     PKG_EPATH = -10,        /* caminho perigoso dentro do pacote          */
+    PKG_EDEPEND = -11,      /* dependência faltando ou pacote necessário  */
+    PKG_EPERM = -12,        /* operação recusada (ex.: pacote essencial)  */
+    PKG_EINCOMPATIBLE = -13,/* outra arquitetura ou ABI mais nova         */
 };
 
 /** Texto curto para um código PKG_E*. */
@@ -44,6 +48,9 @@ const char* pkg_error_detail(void);
 
 /** Registra o detalhe (estilo printf) e devolve @p error, para usar em `return`. */
 int pkg_fail(int error, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+
+/** Como pkg_fail, mas mantém o detalhe anterior no fim: "contexto: detalhe". */
+int pkg_fail_wrap(int error, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 
 /** Junta raiz + caminho relativo ("0:/" + "BIN/x" → "0:/BIN/x"). */
 int pkg_path_join(char* out, size_t size, const char* root, const char* relative);

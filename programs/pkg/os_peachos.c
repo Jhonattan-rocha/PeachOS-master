@@ -10,7 +10,8 @@ static int map_error(int res)
     {
     case 0:      return PKG_OK;
     case ENOENT: return PKG_ENOENT;
-    case EEXIST: return PKG_EEXIST;
+    case EEXIST:
+    case ENOTEMPTY: return PKG_EEXIST;   /* como no Linux (os_posix.c) */
     case ENOMEM: return PKG_ENOMEM;
     case EBADPATH:
     case ENAMETOOLONG: return PKG_EINVAL;

@@ -80,6 +80,21 @@ TEST(errors_have_line_numbers)
     CHECK_EQ(PARSE(text, &m), PKG_EFORMAT);
 }
 
+TEST(essential_flag)
+{
+    struct pkg_manifest m;
+    char text[512];
+    CHECK_EQ(PARSE(minimal, &m), PKG_OK);
+    CHECK(!m.essential);
+    pkg_manifest_free(&m);
+    snprintf(text, sizeof(text), "%sessential = yes\n", minimal);
+    CHECK_EQ(PARSE(text, &m), PKG_OK);
+    CHECK(m.essential);
+    pkg_manifest_free(&m);
+    snprintf(text, sizeof(text), "%sessential = talvez\n", minimal);
+    CHECK_EQ(PARSE(text, &m), PKG_EFORMAT);
+}
+
 TEST(required_fields)
 {
     struct pkg_manifest m;
@@ -138,6 +153,7 @@ int main(void)
     RUN(complete_manifest);
     RUN(forward_compatibility);
     RUN(errors_have_line_numbers);
+    RUN(essential_flag);
     RUN(required_fields);
     RUN(roundtrip);
     RUN(safe_paths);

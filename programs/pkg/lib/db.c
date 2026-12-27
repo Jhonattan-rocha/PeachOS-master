@@ -1,4 +1,5 @@
 #include "db.h"
+#include "fs.h"
 #include "os.h"
 #include "version.h"
 
@@ -14,18 +15,6 @@ static int mkdir_if_missing(const char* path)
 {
     int res = pkg_os_mkdir(path);
     return res == PKG_EEXIST ? PKG_OK : res;
-}
-
-static int write_file(const char* path, const char* data, size_t len)
-{
-    FILE* f = fopen(path, "wb");
-    if (!f)
-    {
-        return pkg_fail(PKG_EIO, "nao foi possivel criar %s", path);
-    }
-    bool ok = fwrite(data, 1, len, f) == len;
-    ok = (fclose(f) == 0) && ok;
-    return ok ? PKG_OK : pkg_fail(PKG_EIO, "erro escrevendo %s", path);
 }
 
 /* Apaga os arquivos de um diretório do banco e o próprio diretório. */
@@ -106,7 +95,7 @@ int pkg_db_open(struct pkg_db* db, const char* root, bool create)
         }
         char text[16];
         int n = snprintf(text, sizeof(text), "%d\n", PKG_DB_FORMAT_VERSION);
-        res = write_file(format_path, text, (size_t)n);
+        res = pkg_fs_write_all(format_path, text, (size_t)n);
         if (res != PKG_OK)
         {
             return res;
@@ -265,7 +254,7 @@ int pkg_db_add(struct pkg_db* db, const char* manifest_text, size_t manifest_len
     remove_entry_dir(tmp_dir);   /* sobra de uma tentativa interrompida */
     res = pkg_os_mkdir(tmp_dir);
     if (res == PKG_OK) res = join(path, tmp_dir, "PKGINFO");
-    if (res == PKG_OK) res = write_file(path, manifest_text, manifest_len);
+    if (res == PKG_OK) res = pkg_fs_write_all(path, manifest_text, manifest_len);
     if (res == PKG_OK) res = join(path, tmp_dir, "FILES");
     if (res == PKG_OK)
     {
@@ -285,6 +274,25 @@ int pkg_db_add(struct pkg_db* db, const char* manifest_text, size_t manifest_len
         remove_entry_dir(tmp_dir);
     }
     return res;
+}
+
+int pkg_db_detach(struct pkg_db* db, const char* name, const char* dest)
+{
+    if (!pkg_name_valid(name))
+    {
+        return pkg_fail(PKG_EINVAL, "nome de pacote invalido: '%s'", name);
+    }
+    char dir[PKG_PATH_MAX];
+    int res = join(dir, db->local, name);
+    if (res == PKG_OK)
+    {
+        res = pkg_os_rename(dir, dest);   /* ← ponto de confirmação */
+    }
+    if (res == PKG_ENOENT)
+    {
+        return pkg_fail(PKG_ENOENT, "pacote '%s' nao esta instalado", name);
+    }
+    return res == PKG_OK ? PKG_OK : pkg_fail(res, "nao foi possivel tirar '%s' do banco", name);
 }
 
 int pkg_db_remove(struct pkg_db* db, const char* name)

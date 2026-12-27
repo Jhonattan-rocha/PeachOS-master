@@ -51,7 +51,7 @@ PKG_CFLAGS := -m32 -std=gnu11 -g -O1 -fno-omit-frame-pointer \
               -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers \
               -DPEACHOS_HOST -I$(PKG_DIR)/lib -I$(ROOT)
 
-PKG_TESTS := pkg_version pkg_sha256 pkg_manifest pkg_archive pkg_db
+PKG_TESTS := pkg_version pkg_sha256 pkg_manifest pkg_archive pkg_db pkg_install
 PKG_BINS  := $(addprefix $(BUILD)/test_,$(PKG_TESTS))
 
 .PHONY: all run clean
