@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "config.h"
+#include "cpu/fpu.h"
 #include "memory/paging/paging.h"
 
 struct interrupt_frame;
@@ -68,6 +69,10 @@ struct task
 
     struct task* next;
     struct task* prev;
+
+    /* x87/SSE (cpu/fpu.h). Alinhado em 16: o kzalloc devolve blocos de
+     * 4 KiB, então o alinhamento da struct é respeitado. */
+    struct fpu_state fpu;
 };
 
 /** Cria a tarefa do processo (estado READY, no fim da fila). */
@@ -77,7 +82,7 @@ void task_free(struct task* task);
 /** Tarefa em execução, ou NULL se o kernel está ocioso. */
 struct task* task_current(void);
 
-/** Torna @p task a atual e carrega o diretório de páginas dela. */
+/** Torna @p task a atual: diretório de páginas e registradores da FPU dela. */
 int task_switch(struct task* task);
 
 /** Volta para o diretório de páginas e seletores da tarefa atual. */

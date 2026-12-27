@@ -76,7 +76,7 @@ for (;;) {
     process_ensure_init();                 /* sem shell? cria um */
     struct task* next = task_pick_next();  /* próxima READY depois da última */
     if (next) {
-        task_switch(next);                 /* CR3 = diretório dela */
+        task_switch(next);                 /* CR3 e FPU dela (4.5) */
         task_return(&next->registers);     /* iretd para o programa */
     }
     current_task = NULL;
@@ -94,7 +94,97 @@ O `hlt` faz a CPU (e o QEMU) ficar parada de verdade quando não há o que
 fazer. No original, o shell girava em *busy-wait* chamando `getkey`, e a CPU
 ficava em 100% o tempo todo.
 
-## 4.5 Primeiro plano, `system` e `Ctrl+C`
+## 4.5 Ponto flutuante: os registradores que o `iretd` não troca
+
+A `struct registers` guarda os registradores **gerais** (EAX...EDI, EIP,
+ESP, EFLAGS). Mas um programa também usa outros:
+
+| Registradores | Para quê | Tamanho |
+|---|---|---|
+| `st0`–`st7` + FCW, FSW... | x87: `float`/`double` no código i686 | 8 × 80 bits |
+| `xmm0`–`xmm7` + MXCSR | SSE: ponto flutuante e vetores (Rust e compiladores modernos usam até para copiar structs) | 8 × 128 bits |
+
+Até esta versão o kernel não trocava nenhum deles. Bastavam dois programas
+com `double` rodando juntos para um corromper a conta do outro: o processo A
+é interrompido no meio de uma soma, B roda e deixa o `st0` dele, A volta
+somando no valor de B.
+
+### Como o kernel troca (`src/cpu/fpu.c`)
+
+A instrução `fxsave` grava tudo isso (512 bytes) na memória, e `fxrstor` lê
+de volta. Cada `struct task` tem a sua área. A solução óbvia seria salvar e
+restaurar a cada interrupção, mas dá para fazer melhor:
+
+1. **O kernel nunca usa a FPU.** Ele é compilado com `-mgeneral-regs-only`:
+   o compilador recusa (ou troca por rotina em software) qualquer conta de
+   ponto flutuante. Então, enquanto o kernel atende uma interrupção, os
+   registradores da FPU continuam **intactos**, com os valores do programa
+   interrompido.
+2. O kernel lembra de **quem é** o conteúdo atual da FPU (o "dono"). No
+   `task_switch`, se a próxima tarefa já é a dona, não faz nada (o caso
+   comum: uma syscall que volta para o mesmo programa). Se é outra, faz
+   `fxsave` na dona e `fxrstor` na nova:
+
+   ```c
+   void fpu_switch(struct fpu_state* next) {
+       if (next == owner) return;      /* os registradores já são dela */
+       if (owner) fxsave(owner);
+       fxrstor(next);
+       owner = next;
+   }
+   ```
+3. **Todo processo começa limpo**: zeros nos registradores e as palavras de
+   controle padrão (FCW `0x037F`, MXCSR `0x1F80`, exceções mascaradas). Sem
+   isso, um processo novo leria o que o anterior deixou, o que seria um
+   vazamento de dados entre processos.
+4. Quando uma tarefa morre, `fpu_release` esquece que ela era a dona. Uma
+   tarefa nova alocada no mesmo endereço não pode ser confundida com a
+   antiga.
+
+### A alternativa "preguiçosa", e por que não
+
+Os sistemas dos anos 90 trocavam a FPU sob demanda: a cada troca de tarefa,
+ligavam o bit `CR0.TS`, e a primeira instrução de FPU da tarefa nova causava
+a exceção 7 (#NM), cujo tratador fazia a troca. Economiza quando quase
+ninguém usa ponto flutuante. Hoje quase todo programa usa SSE (o `memcpy` da
+glibc, por exemplo), então a exceção acontece sempre e sai mais caro. Pior:
+em 2018 descobriu-se que, nos processadores com execução especulativa, os
+registradores do dono anterior podiam vazar para a tarefa nova antes da
+exceção (*LazyFP*, CVE-2018-3665). O Linux passou a trocar sempre, como
+fazemos aqui.
+
+### Ligando a FPU na CPU
+
+| Bit | Valor | Por quê |
+|---|---|---|
+| `CR0.EM` | 0 | 1 faria toda instrução de FPU virar #NM (sem FPU) |
+| `CR0.MP` | 1 | `wait`/`fwait` respeitam o `TS` |
+| `CR0.NE` | 1 | erro do x87 vira a **exceção 16** (#MF); com 0, viraria a IRQ 13 do PC antigo, que ninguém trata |
+| `CR4.OSFXSR` | 1 | "o SO salva com `fxsave`": sem ele, o SSE nem funciona |
+| `CR4.OSXMMEXCPT` | 1 | erro do SSE vira a **exceção 19** (#XM) |
+
+O `cpuid` diz se a CPU tem `FXSR` e `SSE`. Sem `FXSR`, o kernel liga
+`CR0.EM` e avisa no boot (`[aviso] CPU sem FXSAVE: ponto flutuante
+desligado`): só o programa que tentar usar ponto flutuante é encerrado
+("Coprocessador ausente"). O teste `cpu_sem_fxsave` boota o QEMU com
+`-cpu qemu32,-fxsr,-sse,-sse2` para conferir isso.
+
+### Os testes
+
+- `selftest fpu` confere o estado inicial limpo, cria um processo que suja a
+  FPU sem parar e, 20 vezes, enche `xmm0–7`, `st0–st7`, FCW e MXCSR, dorme e
+  confere que nada mudou. Depois faz uma conta comum em C (soma de 1/i² até
+  10⁶, em `double`) enquanto o outro processo atrapalha. O teste de
+  integração roda duas vezes seguidas: a segunda veria os restos da
+  primeira.
+- `crash fpu` desmascara a divisão por zero do x87: exceção 16, código 144.
+  `crash sse` faz o mesmo no SSE. Numa CPU real dá a exceção 19, mas o QEMU
+  sem KVM não implementa a #XM: só marca a flag no MXCSR, e o `crash` avisa.
+- Mutação: com a troca desligada (o kernel antigo), ou sem o `fxsave` da
+  dona, o `selftest fpu` falha nas duas partes; com o estado inicial zerado,
+  falha a conferência das palavras de controle.
+
+## 4.6 Primeiro plano, `system` e `Ctrl+C`
 
 O **processo em primeiro plano** recebe o teclado. Quando o shell executa
 `hello` sem `&`:
@@ -117,7 +207,7 @@ primeiro plano com código **130**, exceto o shell inicial.
 > girava esperando teclas que iam para o filho. O retorno de `peachos_system`
 > era **7**, o número da syscall que tinha ficado em EAX.
 
-## 4.6 Códigos de saída
+## 4.7 Códigos de saída
 
 | Código | Significado |
 |---|---|
@@ -126,7 +216,7 @@ primeiro plano com código **130**, exceto o shell inicial.
 | 130 | `Ctrl+C` ou `kill` |
 | negativo (no shell) | o programa **nem começou**: `-ENOENT`, `-EINFORMAT`... |
 
-## 4.7 O processo inicial (init)
+## 4.8 O processo inicial (init)
 
 O primeiro programa é o shell (`PEACHOS_INIT_PROGRAM` em `src/config.h`),
 marcado com `is_init`. Ele não pode ser morto com `kill`. Se terminar (comando
@@ -136,7 +226,7 @@ do escalonador.
 > **Bug P05 (original):** quando o último processo terminava, o kernel entrava
 > em `panic("No processes to switch too")`.
 
-## 4.8 Arquivos de um processo
+## 4.9 Arquivos de um processo
 
 Cada processo tem 16 descritores. Os três primeiros são o console:
 

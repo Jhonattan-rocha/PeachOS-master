@@ -7,6 +7,7 @@
 #include "drivers/pit.h"
 #include "drivers/serial.h"
 #include "drivers/power.h"
+#include "cpu/fpu.h"
 #include "gdt/gdt.h"
 #include "idt/idt.h"
 #include "memory/heap/kheap.h"
@@ -72,6 +73,19 @@ void kernel_main(void)
 
     kprintf_color(VGA_COLOR(VGA_LIGHT_MAGENTA, VGA_BLACK), "PeachOS %s\n", PEACHOS_VERSION);
     boot_step("GDT, TSS, IDT e PIC");
+    switch (fpu_init())
+    {
+    case FPU_SSE:
+        boot_step("FPU e SSE (estado proprio por processo)");
+        break;
+    case FPU_X87:
+        boot_step("FPU x87, sem SSE (estado proprio por processo)");
+        break;
+    case FPU_NONE:
+        kprintf_color(VGA_COLOR(VGA_YELLOW, VGA_BLACK), "  [aviso] ");
+        kprintf("CPU sem FXSAVE: ponto flutuante desligado\n");
+        break;
+    }
     kprintf_color(VGA_COLOR(VGA_LIGHT_GREEN, VGA_BLACK), "  [ok] ");
     kprintf("heap do kernel: %u MiB\n", (unsigned)(kheap_total_bytes() / (1024 * 1024)));
 

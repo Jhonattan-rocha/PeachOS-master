@@ -56,6 +56,7 @@ src/                     kernel
   boot/boot.asm          bootloader (setor 0)
   kernel.asm, kernel.c   entrada e inicialização
   config.h, status.h     constantes, mapa de memória, códigos de retorno
+  cpu/                   CPUID, CR0/CR4, FPU/SSE por processo
   console/               saída de texto (tela + serial)
   video/                 terminal VGA
   drivers/               PIC, PIT, serial, RTC, energia

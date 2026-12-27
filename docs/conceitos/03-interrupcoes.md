@@ -102,7 +102,9 @@ escalonador decide o que rodar.
   ```
   Código de saída = 128 + número da exceção, como os sinais do Unix:
   *page fault* (14) = **142**, proteção geral (13) = **141**. Para *page
-  faults*, o endereço que causou a falha vem do registrador `CR2`.
+  faults*, o endereço que causou a falha vem do registrador `CR2`. As de
+  ponto flutuante (7, 16 e 19) estão em
+  [processos](04-processos.md#45-ponto-flutuante-os-registradores-que-o-iretd-não-troca).
 - **Do kernel** (ring 0): é bug do kernel. `panic` com o dump dos
   registradores. Continuar seria trabalhar sobre um estado corrompido.
 

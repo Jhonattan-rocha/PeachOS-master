@@ -31,7 +31,8 @@ class VMError(AssertionError):
 
 
 class PeachVM:
-    def __init__(self, image: Path, qemu: str = "qemu-system-i386", keep_image: bool = False):
+    def __init__(self, image: Path, qemu: str = "qemu-system-i386", keep_image: bool = False,
+                 extra_args: list[str] | None = None):
         self.workdir = Path(tempfile.mkdtemp(prefix="peachos-test-"))
         self.image = self.workdir / "os.img"
         shutil.copy(image, self.image)       # cada sessão escreve na sua cópia
@@ -42,7 +43,8 @@ class PeachVM:
             [qemu, "-m", "128M",
              "-drive", f"file={self.image},format=raw,if=ide,index=0",
              "-display", "none", "-serial", "stdio", "-monitor", "none",
-             "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot"],
+             "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot",
+             *(extra_args or [])],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         os.set_blocking(self.proc.stdout.fileno(), False)

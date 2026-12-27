@@ -7,6 +7,7 @@
  *
  *   selftest            todos os grupos
  *   selftest malloc     só um grupo
+ *   selftest fpu-ruido  (uso interno do grupo fpu: suja a FPU até ser morto)
  */
 
 #include "peachos.h"
@@ -14,6 +15,7 @@
 #include "stdlib/stdlib.h"
 #include "string/string.h"
 #include "errno.h"
+#include <stddef.h>
 
 static int checks = 0;
 static int failures = 0;
@@ -208,6 +210,193 @@ static void test_files(void)
 }
 
 /* ------------------------------------------------------------------------ */
+/* FPU/SSE: cada processo tem os seus registradores de ponto flutuante      */
+/* (src/cpu/fpu.h). Um processo "barulhento" suja a FPU sem parar enquanto   */
+/* este confere que os seus registradores sobrevivem às trocas de tarefa.   */
+
+#define FCW_DEFAULT   0x037F   /* depois de FNINIT */
+#define MXCSR_DEFAULT 0x1F80
+
+/* Tudo o que um programa guarda na FPU entre duas instruções. */
+struct fpu_regs
+{
+    uint8_t xmm[128];   /* xmm0–7 */
+    double st[8];       /* a pilha do x87 */
+    uint16_t fcw;       /* palavra de controle do x87 */
+    uint32_t mxcsr;     /* palavra de controle do SSE */
+};
+_Static_assert(offsetof(struct fpu_regs, st) == 128, "deslocamentos usados no assembly");
+_Static_assert(offsetof(struct fpu_regs, fcw) == 192, "deslocamentos usados no assembly");
+_Static_assert(offsetof(struct fpu_regs, mxcsr) == 196, "deslocamentos usados no assembly");
+
+static uint8_t fx_area[512] __attribute__((aligned(16)));
+
+/*
+ * Carrega @p in na FPU, dorme (outro processo roda e usa a FPU), e guarda o
+ * que ficou nos registradores em @p out. Tudo num bloco só de assembly,
+ * syscall incluída (int 0x80 direto), para o compilador não se meter entre
+ * carregar e conferir.
+ */
+static void fpu_hold_across_sleep(const struct fpu_regs* in, struct fpu_regs* out, unsigned ms)
+{
+    __asm__ volatile(
+        "fldcw 192(%[in])\n\t"
+        "ldmxcsr 196(%[in])\n\t"
+        "movdqu   0(%[in]), %%xmm0\n\t"
+        "movdqu  16(%[in]), %%xmm1\n\t"
+        "movdqu  32(%[in]), %%xmm2\n\t"
+        "movdqu  48(%[in]), %%xmm3\n\t"
+        "movdqu  64(%[in]), %%xmm4\n\t"
+        "movdqu  80(%[in]), %%xmm5\n\t"
+        "movdqu  96(%[in]), %%xmm6\n\t"
+        "movdqu 112(%[in]), %%xmm7\n\t"
+        "fldl 128(%[in])\n\t"   /* no fim, st0 = st[7] ... st7 = st[0] */
+        "fldl 136(%[in])\n\t"
+        "fldl 144(%[in])\n\t"
+        "fldl 152(%[in])\n\t"
+        "fldl 160(%[in])\n\t"
+        "fldl 168(%[in])\n\t"
+        "fldl 176(%[in])\n\t"
+        "fldl 184(%[in])\n\t"
+        "pushl %[ms]\n\t"       /* msleep(ms): o argumento no topo da pilha */
+        "movl %[nr], %%eax\n\t"
+        "int $0x80\n\t"
+        "addl $4, %%esp\n\t"
+        "fnstcw 192(%[out])\n\t"
+        "stmxcsr 196(%[out])\n\t"
+        "movdqu %%xmm0,   0(%[out])\n\t"
+        "movdqu %%xmm1,  16(%[out])\n\t"
+        "movdqu %%xmm2,  32(%[out])\n\t"
+        "movdqu %%xmm3,  48(%[out])\n\t"
+        "movdqu %%xmm4,  64(%[out])\n\t"
+        "movdqu %%xmm5,  80(%[out])\n\t"
+        "movdqu %%xmm6,  96(%[out])\n\t"
+        "movdqu %%xmm7, 112(%[out])\n\t"
+        "fstpl 184(%[out])\n\t"
+        "fstpl 176(%[out])\n\t"
+        "fstpl 168(%[out])\n\t"
+        "fstpl 160(%[out])\n\t"
+        "fstpl 152(%[out])\n\t"
+        "fstpl 144(%[out])\n\t"
+        "fstpl 136(%[out])\n\t"
+        "fstpl 128(%[out])\n\t"
+        :
+        : [in] "r"(in), [out] "r"(out), [ms] "r"(ms), [nr] "i"(SYS_SLEEP)
+        : "eax", "memory", "cc");
+}
+
+static void fpu_default_control(void)
+{
+    static const uint16_t fcw = FCW_DEFAULT;
+    static const uint32_t mxcsr = MXCSR_DEFAULT;
+    __asm__ volatile("fldcw %0\n\tldmxcsr %1" ::"m"(fcw), "m"(mxcsr));
+}
+
+/* O processo barulhento: enche a FPU com outros valores e outras palavras
+ * de controle, sem parar, até ser morto pelo teste. */
+static void fpu_noise(void)
+{
+    static struct fpu_regs noise;
+    memset(noise.xmm, 0xA5, sizeof(noise.xmm));
+    for (int i = 0; i < 8; i++)
+    {
+        noise.st[i] = -1234.5 * (i + 1);
+    }
+    noise.fcw = 0x007F;     /* precisão simples */
+    noise.mxcsr = 0x9F80;   /* flush-to-zero */
+    for (;;)
+    {
+        __asm__ volatile(
+            "fldcw 192(%0)\n\t"
+            "ldmxcsr 196(%0)\n\t"
+            "movdqu   0(%0), %%xmm0\n\t"
+            "movdqu  16(%0), %%xmm1\n\t"
+            "movdqu  32(%0), %%xmm2\n\t"
+            "movdqu  48(%0), %%xmm3\n\t"
+            "movdqu  64(%0), %%xmm4\n\t"
+            "movdqu  80(%0), %%xmm5\n\t"
+            "movdqu  96(%0), %%xmm6\n\t"
+            "movdqu 112(%0), %%xmm7\n\t"
+            "fldl 128(%0)\n\tfldl 136(%0)\n\tfldl 144(%0)\n\tfldl 152(%0)\n\t"
+            "fldl 160(%0)\n\tfldl 168(%0)\n\tfldl 176(%0)\n\tfldl 184(%0)\n\t"
+            "movl $200000, %%ecx\n"
+            "1:\n\t"
+            "decl %%ecx\n\t"
+            "jnz 1b\n\t"
+            "fstp %%st(0)\n\tfstp %%st(0)\n\tfstp %%st(0)\n\tfstp %%st(0)\n\t"
+            "fstp %%st(0)\n\tfstp %%st(0)\n\tfstp %%st(0)\n\tfstp %%st(0)\n\t"
+            :
+            : "r"(&noise)
+            : "ecx", "memory", "cc");
+    }
+}
+
+static void test_fpu(void)
+{
+    /* 1. Estado inicial limpo: palavras de controle padrão e NADA do que o
+     *    processo anterior deixou nos registradores. */
+    __asm__ volatile("fxsave %0" : "=m"(fx_area));
+    uint16_t fcw, fsw;
+    uint32_t mxcsr;
+    memcpy(&fcw, fx_area + 0, sizeof(fcw));
+    memcpy(&fsw, fx_area + 2, sizeof(fsw));
+    memcpy(&mxcsr, fx_area + 24, sizeof(mxcsr));
+    CHECK(fcw == FCW_DEFAULT);
+    CHECK(mxcsr == MXCSR_DEFAULT);
+    CHECK(fx_area[4] == 0);          /* pilha do x87 vazia */
+    CHECK((fsw & 0x3800) == 0);      /* topo da pilha na posição 0 */
+    int dirty = 0;
+    for (int i = 32; i < 288; i++)   /* st0–st7 e xmm0–7 */
+    {
+        dirty += fx_area[i] != 0;
+    }
+    CHECK(dirty == 0);
+
+    /* 2. O barulho: outro processo usando a FPU o tempo todo. */
+    struct command_argument noise_arg = { "fpu-ruido", NULL };
+    struct command_argument program = { "selftest", &noise_arg };
+    int noise = peachos_system_flags(&program, PEACHOS_SYSTEM_BACKGROUND);
+    CHECK(noise > 0);
+
+    /* 3. Registradores e palavras de controle atravessam as trocas. */
+    static struct fpu_regs in, out;
+    int lost = 0;
+    for (int round = 0; round < 20; round++)
+    {
+        for (int i = 0; i < 128; i++)
+        {
+            in.xmm[i] = (uint8_t)(round * 7 + i);
+        }
+        for (int i = 0; i < 8; i++)
+        {
+            in.st[i] = round + i / 8.0 + 0.125;
+        }
+        in.fcw = 0x0F7F;     /* arredonda para zero */
+        in.mxcsr = 0xFF80;   /* arredonda para zero + flush-to-zero */
+        memset(&out, 0, sizeof(out));
+        fpu_hold_across_sleep(&in, &out, 10);
+        lost += memcmp(in.xmm, out.xmm, sizeof(in.xmm)) != 0 || memcmp(in.st, out.st, sizeof(in.st)) != 0 ||
+                in.fcw != out.fcw || in.mxcsr != out.mxcsr;
+    }
+    fpu_default_control();
+    CHECK(lost == 0);
+
+    /* 4. Uma conta comum em C (o gcc usa o x87), longa o bastante para ser
+     *    interrompida várias vezes pelo barulho: soma de 1/i² até 10⁶. */
+    volatile int n = 1000000;
+    double sum = 0.0;
+    for (int i = 1; i <= n; i++)
+    {
+        double x = i;
+        sum += 1.0 / (x * x);
+    }
+    double error = sum - 1.64493306684872653;   /* π²/6 − 1/n + 1/(2n²) */
+    CHECK(error < 1e-9 && error > -1e-9);
+
+    CHECK(noise <= 0 || kill(noise) == 0);
+}
+
+/* ------------------------------------------------------------------------ */
 
 struct group
 {
@@ -218,12 +407,17 @@ struct group
 static const struct group groups[] = {
     { "malloc", test_malloc },
     { "files",  test_files },
+    { "fpu",    test_fpu },
 };
 
 int main(int argc, char** argv)
 {
     const char* only = argc > 1 ? argv[1] : NULL;
     int ran = 0;
+    if (only && strcmp(only, "fpu-ruido") == 0)
+    {
+        fpu_noise();
+    }
 
     for (size_t i = 0; i < sizeof(groups) / sizeof(groups[0]); i++)
     {

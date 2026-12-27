@@ -219,6 +219,6 @@ shell. O GDB para no `main` do programa, mostrando o código-fonte.
 | `shell` | o interpretador de comandos (o processo inicial) |
 | `hello` | mostra os argumentos recebidos |
 | `blank` | demonstração de multitarefa (do curso): `blank A &`, `blank B &`, `ps`, `kill` |
-| `crash` | provoca falhas de propósito para ver o isolamento: `null`, `kernel`, `write`, `div`, `priv`, `int` |
-| `selftest` | testes que rodam dentro do PeachOS (`selftest malloc`); usado pelos testes de integração |
+| `crash` | provoca falhas de propósito para ver o isolamento: `null`, `kernel`, `write`, `div`, `priv`, `int`, `fpu`, `sse` |
+| `selftest` | testes que rodam dentro do PeachOS (`selftest malloc`, `files`, `fpu`); usado pelos testes de integração |
 | `pkg` | gerenciador de pacotes: `install`, `remove`, `list`, `info`, `files`, `owns`, `check`...; veja [pacotes](08-pacotes.md) |

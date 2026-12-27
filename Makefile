@@ -61,7 +61,10 @@ COMMON_CFLAGS := -std=gnu11 -m32 -march=i686 -g $(OPT) \
                  $(WARNINGS) -MMD -MP
 
 # include/ = ABI compartilhada (peachos/*.h); . = lib/ compartilhada
-KERNEL_CFLAGS := $(COMMON_CFLAGS) -Isrc -Iinclude -I. -D__PEACHOS_KERNEL__
+# -mgeneral-regs-only: o kernel nunca toca nos registradores x87/SSE. É o que
+# permite trocar o estado da FPU só quando muda o dono (src/cpu/fpu.h): se o
+# kernel usasse um xmm, estragaria a conta de um programa no meio.
+KERNEL_CFLAGS := $(COMMON_CFLAGS) -mgeneral-regs-only -Isrc -Iinclude -I. -D__PEACHOS_KERNEL__
 USER_CFLAGS   := $(COMMON_CFLAGS) -Iprograms/stdlib/src -Iinclude -I.
 ASFLAGS       := -f elf32 -g -F dwarf
 LDFLAGS       := -nostdlib -ffreestanding -Wl,--no-warn-rwx-segments

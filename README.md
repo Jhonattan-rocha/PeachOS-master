@@ -70,7 +70,8 @@ No PeachOS, digite `help`. Para sair, `poweroff`.
   inválidos, tabelas de página compartilhadas entre processos.
 - **Processos**: até 16, escalonador *round-robin* preemptivo a 100 Hz,
   bloqueio em teclado/sleep/filho, CPU em `hlt` quando ociosa, primeiro e
-  segundo plano, `Ctrl+C`, `kill`, códigos de saída. Um programa que falha
+  segundo plano, `Ctrl+C`, `kill`, códigos de saída. Cada processo tem os
+  seus registradores de ponto flutuante (x87 e SSE). Um programa que falha
   morre sozinho, com a causa explicada.
 - **Arquivos**: VFS + FAT16 com nomes longos (VFAT, UTF-8), leitura,
   escrita, `append`, `mkdir`, `rm` e `mv` em qualquer nível, diretório atual
@@ -117,11 +118,12 @@ Tudo em [`docs/`](docs/README.md):
   `mtools`; a instalação é derrubada por uma queda de energia simulada em
   **cada** passo, e os testes são validados por mutação (estragar o código
   de propósito precisa fazer algum teste falhar).
-- **22 testes de integração**: o sistema boota no QEMU e é operado pela
+- **24 testes de integração**: o sistema boota no QEMU e é operado pela
   serial, cobrindo arquivos, nomes longos, `mv`/`cp`, edição de linha,
   processos, falhas, `Ctrl+C`, vazamento de memória, testes internos
-  (`selftest`), o `pkg` instalando, removendo e se recuperando de queda de
-  energia, e a consistência do disco depois de desligar.
+  (`selftest`), FPU/SSE com dois processos disputando os registradores (e
+  numa CPU sem FXSAVE), o `pkg` instalando, removendo e se recuperando de
+  queda de energia, e a consistência do disco depois de desligar.
 - CI no GitHub Actions com a mesma imagem Docker.
 
 ## Licença

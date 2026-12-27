@@ -41,6 +41,7 @@ static int task_init(struct task* task, struct process* process)
     task->registers.flags = EFLAGS_INTERRUPTS | EFLAGS_RESERVED;
     task->process = process;
     task->state = TASK_READY;
+    fpu_state_init(&task->fpu);
     return PEACHOS_ALL_OK;
 }
 
@@ -50,6 +51,10 @@ struct task* task_new(struct process* process)
     if (!task)
     {
         return ERROR(-ENOMEM);
+    }
+    if ((uintptr_t)&task->fpu % 16 != 0)
+    {
+        panic("task_new: area da FPU desalinhada (%p)", (void*)&task->fpu);
     }
 
     int res = task_init(task, process);
@@ -107,6 +112,7 @@ static void task_list_remove(struct task* task)
 
 void task_free(struct task* task)
 {
+    fpu_release(&task->fpu);
     task_list_remove(task);
     paging_free_4gb(task->page_directory);
     kfree(task);
@@ -116,6 +122,7 @@ int task_switch(struct task* task)
 {
     current_task = task;
     paging_switch(task->page_directory);
+    fpu_switch(&task->fpu);
     return PEACHOS_ALL_OK;
 }
 

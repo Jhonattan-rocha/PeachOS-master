@@ -26,9 +26,13 @@ from peachos_vm import PeachVM, VMError  # noqa: E402
 TESTS = []
 
 
-def test(fn):
-    TESTS.append(fn)
-    return fn
+def test(fn=None, *, qemu_args: tuple[str, ...] = ()):
+    """Registra um teste. `@test(qemu_args=(...))` muda a máquina virtual."""
+    def register(f):
+        f.qemu_args = list(qemu_args)
+        TESTS.append(f)
+        return f
+    return register(fn) if fn else register
 
 
 def expect(condition: bool, message: str, output: str = "") -> None:
@@ -209,11 +213,18 @@ def isolamento_de_falhas(vm: PeachVM) -> None:
         "div": ("Divisao por zero", "codigo 128"),
         "priv": ("Protecao geral", "codigo 141"),
         "int": ("Protecao geral", "codigo 141"),
+        "fpu": ("Erro de ponto flutuante", "codigo 144"),   # CR0.NE: #MF é a exceção 16
     }
     for kind, needles in cases.items():
         out = vm.run(f"crash {kind}")
         contains(out, "encerrado:", *needles)
         expect(vm.run("echo vivo").strip() == "vivo", f"shell morreu depois de crash {kind}")
+
+    # SSE: numa CPU real, #XM (exceção 19, graças ao CR4.OSXMMEXCPT). O QEMU
+    # sem KVM não implementa a #XM e só marca a flag no MXCSR; o crash avisa.
+    out = vm.run("crash sse")
+    expect(("Excecao SIMD" in out and "codigo 147" in out) or "foi registrada (MXCSR=1d84)" in out,
+           "crash sse: nem #XM nem a flag ZE no MXCSR", out)
 
 
 @test
@@ -298,6 +309,31 @@ def desliga_e_confere_disco(vm: PeachVM) -> None:
     expect(code == 0, f"QEMU saiu com {code} (esperado 0 = ACPI poweroff)")
     fsck = subprocess.run(["fsck.fat", "-n", str(vm.image)], capture_output=True, text=True)
     expect(fsck.returncode == 0, "fsck.fat encontrou problemas", fsck.stdout + fsck.stderr)
+
+
+@test
+def fpu_e_sse_por_processo(vm: PeachVM) -> None:
+    """Cada processo tem os seus registradores x87/SSE: o selftest os enche,
+    dorme enquanto outro processo suja a FPU sem parar, e confere que nada
+    mudou; também confere que um processo novo começa limpo (rodando duas
+    vezes, a 2ª veria os restos da 1ª)."""
+    contains(vm.output, "[ok] FPU e SSE")
+    for _ in range(2):
+        contains(vm.run("selftest fpu", timeout=60), "fpu      ok", " 0 falhas")
+    out = vm.run("ps")
+    expect("selftest" not in out, "o processo barulhento precisa ter sido morto", out)
+
+
+@test(qemu_args=("-cpu", "qemu32,-fxsr,-sse,-sse2"))
+def cpu_sem_fxsave(vm: PeachVM) -> None:
+    """Sem FXSAVE não dá para trocar o estado da FPU com segurança: o kernel
+    a desliga (CR0.EM), avisa no boot, e só quem tenta usar ponto flutuante
+    é encerrado."""
+    contains(vm.output, "[aviso] CPU sem FXSAVE: ponto flutuante desligado")
+    contains(vm.run("crash fpu"), "Coprocessador ausente", "codigo 135")   # CR0.EM: #NM
+    contains(vm.run("selftest fpu", timeout=30), "encerrado", "codigo 134")   # fxsave: #UD
+    contains(vm.run("hello"), "Ola do PeachOS")
+    contains(vm.run("selftest malloc", timeout=60), "malloc   ok")
 
 
 @test
@@ -399,7 +435,7 @@ def main() -> int:
     failures = 0
     for fn in selected:
         began = time.monotonic()
-        vm = PeachVM(args.image)
+        vm = PeachVM(args.image, extra_args=fn.qemu_args)
         try:
             vm.boot()
             fn(vm)

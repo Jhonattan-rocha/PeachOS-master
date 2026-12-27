@@ -81,10 +81,10 @@ Instalar uma aplicação complexa exige, além da rede, que ela **rode**:
 programas do Linux não rodam aqui (as syscalls são outras), então cada
 programa precisa ser portado e compilado para o PeachOS.
 
-- ⬜ **Estado da FPU/SSE na troca de tarefa** (`fxsave`/`fxrstor`): hoje o
-  kernel não salva os registradores de ponto flutuante; o primeiro programa
-  com `float` corromperia os outros. Pequeno e urgente antes de portar
-  qualquer coisa, e pré-requisito do Rust (etapa 6).
+- ✅ **Estado da FPU/SSE na troca de tarefa** (`fxsave`/`fxrstor`): cada
+  processo tem os seus registradores x87/SSE, trocados só quando muda o
+  dono, e começa com um estado limpo. CPU sem FXSAVE: ponto flutuante
+  desligado com aviso. Veja [processos](conceitos/04-processos.md#45-ponto-flutuante-os-registradores-que-o-iretd-não-troca).
 - ⬜ **Relógio**: `time`/`gettimeofday` (o RTC já existe no kernel).
 - ⬜ **`fork`/`exec`/`waitpid`, pipes (`|`) e sinais** (`kill` com sinal,
   `SIGINT` em vez de matar direto).
@@ -110,9 +110,8 @@ congelada (`include/peachos/`), e viram pacotes como qualquer outro.
   um crate `peachos-sys` com as syscalls via `extern "C"` gerado da ABI,
   `#[global_allocator]` sobre o `malloc` e `panic_handler` que chama `exit`.
   Já dá `Vec`, `String`, `Box` e o *borrow checker*.
-  **Atenção:** os *targets* i686 do Rust usam SSE2 até para copiar structs,
-  então antes vem o `fxsave`/`fxrstor` da etapa 5 (ou, provisoriamente,
-  compilar com `-sse,+soft-float`).
+  Os *targets* i686 do Rust usam SSE2 até para copiar structs; o kernel já
+  troca o estado do SSE entre processos (etapa 5).
 - ⬜ **Rust com `std`**: implementar a camada `std::sys` para o PeachOS,
   como o Redox fez. Depende do POSIX da etapa 5 (processos, pipes, tempo).
 - ⬜ (avaliar) **Rust no kernel**, no estilo do Rust for Linux: uma
