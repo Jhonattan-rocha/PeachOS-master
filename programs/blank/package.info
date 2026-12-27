@@ -1,0 +1,6 @@
+# Receita do pacote blank (formato: docs/conceitos/08-pacotes.md).
+# O build acrescenta BIN/blank.elf e preenche arch e abi.
+name = blank
+version = 2.0.0-1
+description = Demonstracao de multitarefa (do curso)
+license = GPL-2.0

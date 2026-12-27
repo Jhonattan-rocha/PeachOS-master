@@ -16,7 +16,9 @@ Passos:
      assinatura 0xAA55) de boot.bin, preservando o BPB (3..61) que o
      mkfs.fat escreveu;
   4. grava o kernel a partir do setor 1, conferindo se cabe na área reservada;
-  5. copia a árvore rootfs/ e os programas (em /BIN) com mtools.
+  5. copia a raiz montada pelo tools/mkroot.py (os pacotes já instalados pelo
+     pkg, com o banco em VAR/LIB/PKG) com mtools;
+  6. confere tudo com fsck.fat.
 
 Não usa `mount`, então não precisa de root e funciona dentro de container.
 """
@@ -91,20 +93,6 @@ def write_kernel(image: Path, kernel: bytes, reserved: int) -> None:
         f.write(kernel)
 
 
-def add_file(image: Path, spec: str, known_dirs: set[str]) -> None:
-    """DESTINO=ORIGEM: cria os diretórios pais que faltarem e copia."""
-    if "=" not in spec:
-        die(f"--add espera DESTINO=ORIGEM, veio '{spec}'")
-    dest, src = spec.split("=", 1)
-    parts = dest.strip("/").split("/")
-    for i in range(1, len(parts)):
-        directory = "/".join(parts[:i])
-        if directory.upper() not in known_dirs:
-            run(["mmd", "-i", str(image), f"::/{directory}"])
-            known_dirs.add(directory.upper())
-    run(["mcopy", "-i", str(image), "-o", src, f"::/{'/'.join(parts)}"])
-
-
 def copy_tree(image: Path, src: Path, dest: str) -> int:
     """Copia src/ recursivamente para dest no volume. Devolve nº de arquivos."""
     count = 0
@@ -124,10 +112,8 @@ def main() -> None:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--boot", required=True, type=Path)
     parser.add_argument("--kernel", required=True, type=Path)
-    parser.add_argument("--rootfs", type=Path)
-    parser.add_argument("--programs", nargs="*", type=Path, default=[])
-    parser.add_argument("--add", action="append", default=[], metavar="DESTINO=ORIGEM",
-                        help="copia ORIGEM para DESTINO no disco (cria os diretórios)")
+    parser.add_argument("--rootfs", required=True, type=Path,
+                        help="a raiz montada pelo mkroot.py")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
 
@@ -151,22 +137,9 @@ def main() -> None:
     splice_bootloader(tmp, boot)
     write_kernel(tmp, kernel, bpb["reserved"])
 
-    files = 0
-    known_dirs: set[str] = set()
-    if args.rootfs and args.rootfs.is_dir():
-        files += copy_tree(tmp, args.rootfs, "")
-        known_dirs |= {p.relative_to(args.rootfs).as_posix().upper()
-                       for p in args.rootfs.rglob("*") if p.is_dir()}
-    if args.programs:
-        run(["mmd", "-i", str(tmp), "::/BIN"])
-        known_dirs.add("BIN")
-        for program in args.programs:
-            name = program.name.upper()
-            run(["mcopy", "-i", str(tmp), "-o", str(program), f"::/BIN/{name}"])
-            files += 1
-    for spec in args.add:
-        add_file(tmp, spec, known_dirs)
-        files += 1
+    if not args.rootfs.is_dir():
+        die(f"{args.rootfs} não é um diretório")
+    files = copy_tree(tmp, args.rootfs, "")
 
     run(["fsck.fat", "-n", str(tmp)])
     tmp.replace(args.output)

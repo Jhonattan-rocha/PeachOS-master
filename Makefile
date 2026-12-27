@@ -6,7 +6,8 @@
 #   make              kernel + programas + imagem de disco (build/os.img)
 #   make kernel       build/kernel.elf (com símbolos) e build/kernel.bin
 #   make programs     programas de usuário (build/programs/*.elf)
-#   make image        build/os.img
+#   make packages     um pacote por programa + o base (build/pkgs/*.pkg)
+#   make image        build/os.img (a raiz é montada instalando os pacotes)
 #   make run          QEMU com a tela VGA desenhada no terminal (curses)
 #   make run-serial   QEMU só com o console serial (-nographic)
 #   make run-vnc      QEMU com servidor VNC em :0 (porta 5900)
@@ -103,14 +104,12 @@ PROGRAM_ELFS := $(foreach p,$(PROGRAMS),$(BUILD)/programs/$(p).elf)
 PROGRAM_BINS := $(foreach p,$(PROGRAMS),$(BUILD)/strip/$(p).elf)
 STRIP   := $(CROSS)strip
 
-ROOTFS_FILES := $(shell find rootfs -type f 2>/dev/null)
-
 DEPS := $(shell find $(BUILD) -name '*.d' 2>/dev/null)
 
 # -----------------------------------------------------------------------------
 # Alvos principais
 # -----------------------------------------------------------------------------
-.PHONY: all kernel programs image clean run run-serial run-vnc debug \
+.PHONY: all kernel programs packages image clean run run-serial run-vnc debug \
         test test-unit test-integration
 .DEFAULT_GOAL := all
 
@@ -122,20 +121,55 @@ programs: $(PROGRAM_ELFS)
 
 image: $(OS_IMG)
 
-# Pacote de exemplo em 0:/PKGS (para o `pkg info`/`verify` e os testes).
-EXAMPLE_PKG := $(BUILD)/pkgs/hello-1.0.0-1.pkg
+# -----------------------------------------------------------------------------
+# Pacotes e a raiz do disco (decisões D5 e D9)
+# -----------------------------------------------------------------------------
+# Cada programa vira um pacote a partir da receita programs/NOME/package.info;
+# o sistema base (diretórios e 0:/DOCS) vem de packages/base/. A raiz do disco
+# é montada pelo PRÓPRIO pkg, compilado para o Linux e rodando com --root:
+# o que vai para a imagem é exatamente o que o pkg do PeachOS gravaria.
+HOSTCC       ?= gcc
+HOST_PKG     := $(BUILD)/host/pkg
+HOST_PKG_SRC := programs/pkg/pkg.c $(sort $(wildcard programs/pkg/lib/*.c)) \
+                programs/pkg/host/os_posix.c
 
-$(EXAMPLE_PKG): $(BUILD)/strip/hello.elf tools/mkpkg.py
+PKG_OUT      := $(BUILD)/pkgs
+PROGRAM_PKGS := $(foreach p,$(PROGRAMS),$(PKG_OUT)/$(p).pkg)
+BASE_PKG     := $(PKG_OUT)/base.pkg
+BASE_FILES   := $(shell find packages/base -type f 2>/dev/null)
+ALL_PKGS     := $(BASE_PKG) $(PROGRAM_PKGS)
+
+ROOT_DIR     := $(BUILD)/root
+ROOT_STAMP   := $(BUILD)/root.stamp
+
+$(HOST_PKG): $(HOST_PKG_SRC) $(wildcard programs/pkg/lib/*.h)
+	$(call say,HOSTCC,$@)
+	$(Q)mkdir -p $(@D)
+	$(Q)$(HOSTCC) -std=gnu11 -O2 $(WARNINGS) -DPEACHOS_HOST -Iinclude -o $@ $(HOST_PKG_SRC)
+
+# Sem isto o make apagaria build/strip/*.elf ao terminar: eles só aparecem
+# no meio de uma cadeia de regras de padrão e contariam como intermediários.
+.SECONDARY: $(PROGRAM_BINS)
+
+$(PKG_OUT)/%.pkg: $(BUILD)/strip/%.elf programs/%/package.info tools/mkpkg.py
 	$(call say,MKPKG,$@)
-	$(Q)$(PYTHON) tools/mkpkg.py --name hello --version 1.0.0-1 \
-	    --description "Mostra os argumentos recebidos" --license GPL-2.0 \
-	    --file BIN/hello.elf=$< -o $@
+	$(Q)$(PYTHON) tools/mkpkg.py --info programs/$*/package.info --file BIN/$*.elf=$< -o $@
 
-$(OS_IMG): $(BOOT_BIN) $(KERNEL_BIN) $(PROGRAM_BINS) $(ROOTFS_FILES) $(EXAMPLE_PKG) tools/mkimage.py
+$(BASE_PKG): $(BASE_FILES) tools/mkpkg.py
+	$(call say,MKPKG,$@)
+	$(Q)$(PYTHON) tools/mkpkg.py --info packages/base/package.info -o $@
+
+$(ROOT_STAMP): $(HOST_PKG) $(ALL_PKGS) tools/mkroot.py
+	$(call say,MKROOT,$(ROOT_DIR))
+	$(Q)$(PYTHON) tools/mkroot.py --pkg $(HOST_PKG) --root $(ROOT_DIR) $(ALL_PKGS)
+	$(Q)touch $@
+
+packages: $(ALL_PKGS)
+
+$(OS_IMG): $(BOOT_BIN) $(KERNEL_BIN) $(ROOT_STAMP) tools/mkimage.py
 	$(call say,IMAGE,$@)
 	$(Q)$(PYTHON) tools/mkimage.py --boot $(BOOT_BIN) --kernel $(KERNEL_BIN) \
-	    --rootfs rootfs --programs $(PROGRAM_BINS) \
-	    --add PKGS/hello-1.0.0-1.pkg=$(EXAMPLE_PKG) --output $@
+	    --rootfs $(ROOT_DIR) --output $@
 
 $(BUILD)/strip/%.elf: $(BUILD)/programs/%.elf
 	$(call say,STRIP,$@)

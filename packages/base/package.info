@@ -1,0 +1,18 @@
+# Receita do pacote base: a hierarquia de diretórios do sistema (decisão D5)
+# e os documentos de 0:/DOCS. Ser dono dos diretórios faz com que eles não
+# sumam quando o último programa que os usa for removido.
+name = base
+version = 2.0.0-1
+description = Hierarquia de diretorios e documentos do sistema
+license = GPL-2.0
+essential = yes
+
+dir = BIN
+dir = ETC
+dir = LIB
+dir = SHARE
+dir = TMP
+dir = VAR/CACHE/PKG
+
+# conteúdo: tudo de files/, com caminhos relativos à raiz 0:/
+tree = files

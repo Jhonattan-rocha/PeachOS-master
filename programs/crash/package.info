@@ -1,0 +1,6 @@
+# Receita do pacote crash (formato: docs/conceitos/08-pacotes.md).
+# O build acrescenta BIN/crash.elf e preenche arch e abi.
+name = crash
+version = 2.0.0-1
+description = Provoca falhas de proposito para ver o isolamento
+license = GPL-2.0

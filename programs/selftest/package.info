@@ -1,0 +1,6 @@
+# Receita do pacote selftest (formato: docs/conceitos/08-pacotes.md).
+# O build acrescenta BIN/selftest.elf e preenche arch e abi.
+name = selftest
+version = 2.0.0-1
+description = Testes que rodam dentro do PeachOS
+license = GPL-2.0

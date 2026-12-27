@@ -1,0 +1,7 @@
+# Receita do pacote shell (formato: docs/conceitos/08-pacotes.md).
+# O build acrescenta BIN/shell.elf e preenche arch e abi.
+name = shell
+version = 2.0.0-1
+description = Interpretador de comandos do PeachOS
+license = GPL-2.0
+essential = yes

@@ -1,0 +1,6 @@
+# Receita do pacote hello (formato: docs/conceitos/08-pacotes.md).
+# O build acrescenta BIN/hello.elf e preenche arch e abi.
+name = hello
+version = 2.0.0-1
+description = Mostra os argumentos recebidos
+license = GPL-2.0

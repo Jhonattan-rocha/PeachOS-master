@@ -24,6 +24,27 @@ compilar o GCC). Depois disso, tudo é imediato.
 Os arquivos gerados ficam em `build/`, com o seu usuário como dono (o
 container roda com o seu UID).
 
+## Como a imagem é montada
+
+```
+programs/NOME/*.c ──► build/programs/NOME.elf ──► build/strip/NOME.elf ─┐
+programs/NOME/package.info ─────────────────────────────────────────────┤ mkpkg.py
+packages/base/ (package.info + files/) ─────────────────────────────────┴──► build/pkgs/*.pkg
+                                                                                 │
+programs/pkg/ (compilado para o Linux) ──► build/host/pkg                        │
+                                               │ mkroot.py: pkg --root build/root install ...
+                                               ▼                                 │
+                                         build/root/  ◄──────────────────────────┘
+                                               │ mkimage.py: mkfs.fat + bootloader + kernel + mtools
+                                               ▼
+                                         build/os.img
+```
+
+O disco não recebe uma cópia "na mão" dos programas: ele é o resultado de
+**instalar os pacotes** com o mesmo código do `pkg` que roda no PeachOS. Para
+o PeachOS ganhar um programa novo, basta criar `programs/NOME/` com o código
+e o `package.info` (veja [programas](conceitos/07-programas.md)).
+
 ## Estrutura do repositório
 
 ```
@@ -49,12 +70,15 @@ src/                     kernel
 
 include/peachos/         ABI compartilhada kernel ↔ programas (syscalls, erros, structs)
 lib/                     código C sem dependências, usado no kernel E nos programas
-programs/                userland
+programs/                userland: cada pasta (menos stdlib) é um programa
   stdlib/                libpeach (crt0, stubs de syscall, stdio, stdlib, string)
-  shell/ hello/ blank/ crash/
+  shell/ hello/ blank/ crash/ selftest/
+  pkg/                   gerenciador de pacotes (lib/ = libpkg; host/ = só Linux)
+  */package.info         receita do pacote de cada programa
   user.ld                linker script dos programas
-rootfs/                  arquivos copiados para dentro do disco
-tools/                   mkimage.py (imagem de disco), gdbinit
+packages/base/           o pacote base: diretórios do sistema e files/ (0:/DOCS...)
+tools/                   mkpkg.py (pacotes), mkroot.py (raiz do disco via pkg),
+                         mkimage.py (imagem de disco), gdbinit
 tests/unit/              testes de host (ASan/UBSan)
 tests/integration/       testes no QEMU via serial
 docs/                    esta documentação
@@ -64,7 +88,7 @@ docs/                    esta documentação
 
 | Suíte | Comando | O que faz | Tempo |
 |---|---|---|---|
-| unitários | `./peach test-unit` | compila partes do kernel no host (32 bits, ASan + UBSan) e testa heap, strings, printf, caminhos, ELF e FAT16 (verificado por `fsck.fat` e `mtools`) | ~10 s |
+| unitários | `./peach test-unit` | compila partes do kernel e a libpkg no host (32 bits, ASan + UBSan) e testa heap, strings, printf, caminhos, ELF, FAT16 (verificado por `fsck.fat` e `mtools`) e o gerenciador de pacotes, inclusive quedas de energia em cada passo de uma instalação | ~15 s |
 | integração | `./peach test-int` | boota o sistema no QEMU, digita comandos pela serial e confere as respostas | ~15 s |
 
 Filtrar testes de integração: `./peach make test-integration` roda todos; para

@@ -72,7 +72,7 @@ def comandos_internos(vm: PeachVM) -> None:
 @test
 def ls_e_cat(vm: PeachVM) -> None:
     contains(vm.run("ls"), "<DIR>     BIN", "<DIR>     DOCS")
-    contains(vm.run("ls 0:/BIN"), "SHELL.ELF", "HELLO.ELF", "BLANK.ELF", "CRASH.ELF")
+    contains(vm.run("ls 0:/BIN"), "shell.elf", "hello.elf", "blank.elf", "crash.elf", "pkg.elf")
     contains(vm.run("cat DOCS/hello.txt"), "Ola do PeachOS!")
     contains(vm.run("cat DOCS"), "e um diretorio")
     contains(vm.run("cat nada.txt"), "nao encontrado")
@@ -292,18 +292,82 @@ def selftest_arquivos(vm: PeachVM) -> None:
     contains(out, "files    ok", " 0 falhas")
 
 
+def desliga_e_confere_disco(vm: PeachVM) -> None:
+    """Desliga pelo ACPI e passa o fsck.fat do Linux na imagem."""
+    code = vm.poweroff()
+    expect(code == 0, f"QEMU saiu com {code} (esperado 0 = ACPI poweroff)")
+    fsck = subprocess.run(["fsck.fat", "-n", str(vm.image)], capture_output=True, text=True)
+    expect(fsck.returncode == 0, "fsck.fat encontrou problemas", fsck.stdout + fsck.stderr)
+
+
 @test
-def pkg_le_pacotes(vm: PeachVM) -> None:
-    """libpkg dentro do PeachOS: o pacote gerado pelo mkpkg.py (Python) é lido
-    e conferido (SHA-256) pelo código C, através do FAT16 e das syscalls."""
-    pkg = "0:/PKGS/hello-1.0.0-1.pkg"
+def pkg_sistema_instalado(vm: PeachVM) -> None:
+    """O disco foi montado pelo pkg no Linux (--root): no PeachOS, o banco já
+    sabe de quem é cada arquivo, e o SHA-256 de cada um confere."""
+    out = vm.run("pkg list", timeout=30)
+    contains(out, "base ", "shell ", "pkg ", "hello ", "selftest ", "2.0.0-1")
+    expect(out.index("base") < out.index("hello") < out.index("shell"), "ordem alfabética", out)
+    contains(vm.run("pkg owns 0:/BIN/shell.elf", timeout=30), "pertence a shell")
+    contains(vm.run("pkg info shell", timeout=30), "Essencial     sim")
+    contains(vm.run("pkg check", timeout=60), "tudo certo")
     expect(vm.run("pkg vercmp 1.0rc1 1.0").strip() == "-1", "vercmp")
-    contains(vm.run(f"pkg info {pkg}", timeout=30), "Nome          hello", "Versao        1.0.0-1",
-             "BIN/hello.elf")
-    contains(vm.run(f"pkg verify {pkg}", timeout=30), ": ok")
-    contains(vm.run("pkg list"), "nenhum pacote instalado")
+
+    # Um executável alterado é denunciado pelo SHA-256.
+    vm.run("echo estragado > 0:/BIN/blank.elf")
+    contains(vm.run("pkg check blank", timeout=30), "0:/BIN/blank.elf modificado", "1 problema(s)",
+             "codigo 1")
+
+
+@test
+def pkg_remove_e_reinstala(vm: PeachVM) -> None:
+    """Instalar e remover dentro do PeachOS, com o pacote guardado em
+    VAR/CACHE/PKG, e o disco consistente no fim."""
+    cache = "0:/VAR/CACHE/PKG/hello-2.0.0-1.pkg"
+    contains(vm.run(f"pkg verify {cache}", timeout=30), ": ok")
+    contains(vm.run("pkg remove shell", timeout=30), "essencial", "codigo 1")
+    contains(vm.run("pkg remove hello", timeout=30), "hello 2.0.0-1 removido")
+    contains(vm.run("hello"), "comando nao encontrado")
+    contains(vm.run("pkg owns 0:/BIN/hello.elf", timeout=30), "nenhum pacote")
+
+    contains(vm.run(f"pkg install {cache}", timeout=60), "hello 2.0.0-1 instalado")
+    contains(vm.run("hello a"), 'argv[1] = "a"')
+    contains(vm.run(f"pkg install {cache}", timeout=60), "ja esta instalado", "codigo 1")
+    contains(vm.run("pkg files hello", timeout=30), "0:/BIN/hello.elf")
+    contains(vm.run("pkg check", timeout=60), "tudo certo")
+
     vm.run("echo lixo > ruim.pkg")
     contains(vm.run("pkg verify ruim.pkg"), "formato invalido", "codigo 1")
+    desliga_e_confere_disco(vm)
+
+
+@test
+def pkg_recupera_queda_de_energia(vm: PeachVM) -> None:
+    """O diário de transação no FAT16 de verdade (no host ele é testado em
+    ext4). hello tem 1 arquivo: preparar (1), confirmar (2), BIN/ (3),
+    mover o arquivo (4), registrar (5)."""
+    cache = "0:/VAR/CACHE/PKG/hello-2.0.0-1.pkg"
+    vm.run("pkg remove hello", timeout=30)
+
+    # Antes da confirmação: a próxima execução descarta.
+    contains(vm.run(f"pkg install {cache} --interrupt-after 1", timeout=60),
+             "interrompido no passo 1", "codigo 1")
+    out = vm.run("pkg list", timeout=30)
+    contains(out, "descartando a instalacao incompleta de 'hello'")
+    expect("hello " not in out, "hello não pode aparecer instalado", out)
+
+    # Depois da confirmação: a próxima execução termina.
+    contains(vm.run(f"pkg install {cache} --interrupt-after 4", timeout=60),
+             "interrompido no passo 4", "codigo 1")
+    contains(vm.run("pkg list", timeout=30), "concluindo a instalacao interrompida de 'hello'",
+             "hello ")
+    contains(vm.run("hello"), "Recebi 1 argumento")
+
+    # Remoção: a confirmação é tirar o registro do banco (passo 1).
+    contains(vm.run("pkg remove hello --interrupt-after 1", timeout=60), "interrompido", "codigo 1")
+    contains(vm.run("pkg check", timeout=60), "concluindo a remocao interrompida de 'hello'",
+             "tudo certo")
+    contains(vm.run("hello"), "comando nao encontrado")
+    desliga_e_confere_disco(vm)
 
 
 @test
@@ -311,11 +375,7 @@ def poweroff_e_disco_consistente(vm: PeachVM) -> None:
     """O que o PeachOS grava é lido pelo Linux e passa no fsck."""
     vm.run("mkdir SALVO")
     vm.run("echo persistiu > SALVO/dado.txt")
-    code = vm.poweroff()
-    expect(code == 0, f"QEMU saiu com {code} (esperado 0 = ACPI poweroff)")
-
-    fsck = subprocess.run(["fsck.fat", "-n", str(vm.image)], capture_output=True, text=True)
-    expect(fsck.returncode == 0, "fsck.fat encontrou problemas", fsck.stdout + fsck.stderr)
+    desliga_e_confere_disco(vm)
     env = {"MTOOLS_SKIP_CHECK": "1", "PATH": "/usr/bin:/bin"}
     mtype = subprocess.run(["mtype", "-i", str(vm.image), "::/SALVO/dado.txt"],
                            capture_output=True, text=True, env=env)

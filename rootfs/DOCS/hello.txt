@@ -1,1 +1,0 @@
-Ola do PeachOS! Este arquivo veio de rootfs/DOCS/hello.txt
