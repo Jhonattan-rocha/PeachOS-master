@@ -1,6 +1,7 @@
 # Desenho: gerenciador de pacotes
 
-> Status: **aceito** (2026-11-28). Implementação em andamento; veja a seção 6.
+> Status: **aceito** (2026-11-28). Etapa 2 implementada (seção 6); as
+> mudanças em relação ao plano estão marcadas com **Mudou na implementação**.
 
 ## 1. Como decidir: portas de mão única e de mão dupla
 
@@ -157,12 +158,15 @@ Inspirada no FHS do Linux, com nomes longos (P1):
 | `0:/ETC/` | configuração; arquivos listados em `backup` são preservados |
 | `0:/VAR/LIB/PKG/` | banco de pacotes instalados (D6) |
 | `0:/VAR/CACHE/PKG/` | pacotes baixados (etapas 3 e 4) |
-| `0:/TMP/` | temporários, incluindo a área de preparação da instalação |
+| `0:/VAR/LIB/PKG/STAGE/` | diário das transações (D8) |
+| `0:/TMP/` | temporários |
 
-**O sistema base também é pacote.** `shell`, `hello`, `blank`, `crash` e
-`selftest` viram pacotes, e a imagem de disco é montada **instalando-os**
-(D9). Assim, desde o primeiro boot, o banco sabe a quem pertence cada arquivo
-de `0:/BIN`, e o próprio shell pode ser atualizado pelo `pkg`.
+**O sistema base também é pacote.** `shell`, `pkg`, `hello`, `blank`,
+`crash` e `selftest` viram pacotes, e o pacote `base` é dono dos diretórios
+desta tabela (assim eles não somem quando o último programa sai). A imagem de
+disco é montada **instalando-os** (D9). Desde o primeiro boot, o banco sabe a
+quem pertence cada arquivo de `0:/BIN`, e o próprio shell pode ser atualizado
+pelo `pkg`.
 
 ### D6 — Banco de pacotes instalados
 
@@ -205,27 +209,37 @@ Instalar segue uma ordem que torna seguro interromper em qualquer ponto:
    sem caminho absoluto e sem membro `.` fora dos reservados.
 2. **Conflitos:** nenhum arquivo do pacote pode pertencer a outro pacote
    instalado, nem existir sem dono (a não ser com `--force`).
-3. **Preparar:** extrair para `0:/TMP/PKG-<nome>/`, conferindo o SHA-256 de
-   cada arquivo.
-4. **Instalar:** mover cada arquivo para o lugar com `rename`.
-5. **Confirmar:** gravar o banco (D6).
+3. **Preparar:** extrair para `0:/VAR/LIB/PKG/STAGE/.novo-<nome>/`,
+   conferindo o SHA-256 de cada arquivo.
+4. **Confirmar:** `rename` da preparação para `STAGE/instalar-<nome>/`.
+5. **Instalar:** mover cada arquivo para o lugar com `rename`.
+6. **Registrar** no banco (D6) e apagar o diário.
 
-Um diário (`0:/VAR/LIB/PKG/JOURNAL`) registra a transação em andamento. Se o
-sistema cair, o próximo `pkg` desfaz ou completa o que ficou pela metade. A
-versão 1 garante a ordem acima; o diário entra na etapa 3, e o formato do
-banco já reserva o nome do arquivo.
+Antes do passo 4, uma queda não mudou nada fora do diário, e o próximo `pkg`
+descarta a preparação. Depois dele, o próximo `pkg` **termina** a
+instalação. Remover é simétrico: o ponto de confirmação é mover o registro do
+banco para `STAGE/remover-<nome>/`, que passa a dizer o que falta apagar.
+Detalhes e a tabela de recuperação em [08-pacotes](../conceitos/08-pacotes.md#87-queda-de-energia-o-diário).
+
+**Mudou na implementação.** O plano era a etapa 2 garantir só a ordem dos
+passos e a etapa 3 trazer um diário num arquivo `JOURNAL`. Ao implementar,
+ficou claro que a área de preparação **já tem tudo o que um diário precisa**
+(a lista de arquivos e o conteúdo conferido): bastou guardá-la num lugar que
+ninguém limpa (`VAR/LIB/PKG/STAGE`, e não `TMP/`) e fazer do `rename` dela o
+ponto de confirmação. Com isso, o diário saiu quase de graça e foi adiantado.
 
 ### D9 — Uma implementação, dois alvos
 
 A biblioteca do `pkg` (`libpkg`) é C que compila **para o PeachOS e para o
-Linux**. As operações de arquivo passam por uma camada fina (`pkg_os.h`): no
+Linux**. As operações de arquivo passam por uma camada fina (`os.h`): no
 PeachOS, a libpeach; no Linux, POSIX. Com isso:
 
 - os testes unitários exercitam o código de verdade, com ASan, em diretórios
   temporários do Linux;
 - **a imagem de disco é montada pelo próprio `pkg`**, compilado para o host e
-  rodando com `--root build/rootfs/`, como o `pacman --root` e o
-  `dpkg --root`. O que o build grava é exatamente o que o PeachOS leria;
+  rodando com `--root build/root/` (`tools/mkroot.py`), como o
+  `pacman --root` e o `dpkg --root`. O que o build grava é exatamente o que
+  o PeachOS leria;
 - o `mkpkg` (gerar pacotes) fica em Python, por usar o `tarfile` padrão, e os
   testes cruzam: o que o Python gera, o C lê.
 
@@ -239,18 +253,19 @@ em que existir outra arquitetura.
 ## 5. Arquitetura do código
 
 ```
-pkg (comando)              install · remove · list · info · files · owns · verify
+pkg (comando)              install · remove · list · info · files · owns · check · verify
  └─ libpkg
      ├─ manifest   .PKGINFO: ler, validar, escrever
      ├─ version    vercmp (D4)
      ├─ archive    leitor tar ustar em fluxo (próximo membro, ler dados)
      ├─ sha256     integridade (D7)
      ├─ db         banco de instalados (D6), com migração por FORMAT
-     ├─ transaction  instalar/remover na ordem segura (D8)
+     ├─ transaction  instalar/remover/conferir com diário (D8)
+     ├─ fs         mkdir -p, rm -r sobre os.h
      ├─ resolve    dependências e conflitos          (etapa 3)
      └─ source     de onde vêm os pacotes: interface com implementações
                    arquivo local · disco de repositório · TFTP (etapas 2–4)
- └─ pkg_os.h  arquivos/diretórios: libpeach (PeachOS) ou POSIX (Linux)
+ └─ os.h  arquivos/diretórios: libpeach (PeachOS) ou POSIX (Linux)
 ```
 
 A interface `source` é o equivalente da VFS do kernel: o resto do `pkg` não
@@ -267,9 +282,9 @@ devolver um nome longo, e a struct antiga tinha 13 bytes.
 | **2a** | ABI v1 congelada: nomes e caminhos de 256, `SYS_UNAME` (P2) ✅ | D10 |
 | **2b** | nomes longos no FAT16 (P1) ✅ | — |
 | **2c** | `libpkg`: manifest, version, archive, sha256, db; testes no host ✅ | D1–D4, D6, D7 |
-| **2d** | `mkpkg.py`; `pkg` no host; imagem montada pelo `pkg --root` | D5, D9 |
-| **2e** | `pkg` no PeachOS: `install ARQUIVO`, `remove`, `list`, `info`, `files`, `owns`, `verify` | D8 (sem diário) |
-| **3** | disco de repositório, índice, `update`/`install NOME`/`upgrade`, dependências, diário | D7 (índice), D8 |
+| **2d** | receitas `package.info`; `pkg` no host; imagem montada pelo `pkg --root` ✅ | D5, D9 |
+| **2e** | `pkg` no PeachOS: `install ARQUIVO`, `remove`, `list`, `info`, `files`, `owns`, `check`, `verify` ✅ | D8 (com diário) |
+| **3** | disco de repositório, índice, `update`/`install NOME`/`upgrade`, resolver dependências | D7 (índice) |
 | **4** | origem TFTP pela rede | `source` |
 
 ## 7. Perguntas em aberto

@@ -41,19 +41,29 @@ O desenho completo, com as decisões que precisam valer por muito tempo
   tar, SHA-256 e banco de instalados, compilando para o PeachOS e para o
   Linux (testes no host). Comando `pkg info|verify|list|vercmp` e
   `tools/mkpkg.py`. Formatos em [08-pacotes](conceitos/08-pacotes.md).
-- ⬜ **2d — `mkpkg.py` e imagem montada pelo `pkg --root`**: o sistema base
-  vira pacote desde o primeiro boot.
-- ⬜ **2e — `pkg` no PeachOS**: `install ARQUIVO`, `remove`, `list`, `info`,
-  `files`, `owns`, `verify`.
+- ✅ **2d — Imagem montada pelo `pkg --root`**: cada programa tem uma receita
+  (`programs/NOME/package.info`) e vira pacote, o sistema base também
+  (`packages/base`), e o `pkg` compilado para o Linux instala tudo numa raiz
+  que vira o disco (`tools/mkroot.py`). Desde o primeiro boot o banco sabe de
+  quem é cada arquivo.
+- ✅ **2e — `pkg` no PeachOS**: `install`, `remove`, `list`, `info`, `files`,
+  `owns`, `check`, `verify`; dependências (inclusive por `provide`),
+  conflitos, pacotes essenciais, configuração modificada guardada como
+  `.pkgsave` e **transações com diário**: uma queda de energia em qualquer
+  ponto deixa o pacote inteiro ou ausente, nunca pela metade.
+
+**Etapa 2 concluída.**
 
 ## Etapa 3 — Repositório
 
 - ⬜ **Segundo disco**: detecção dos discos ATA (`IDENTIFY`, mestre/escravo),
   montado como `1:/`. O QEMU recebe um disco extra com o repositório.
 - ⬜ **Índice** com versões, dependências e SHA-256 de cada pacote;
-  `pkg update`, `pkg install NOME`, `pkg upgrade`, resolução de dependências.
-- ⬜ **Diário de transações**: o `pkg` desfaz ou completa uma instalação
-  interrompida por queda de energia.
+  `pkg update`, `pkg install NOME`, resolução de dependências (instalar as
+  que faltam, na ordem certa).
+- ⬜ **`pkg upgrade`**: trocar a versão instalada numa transação só (hoje é
+  `remove` + `install`), preservando a configuração.
+- ✅ **Diário de transações** (adiantado para a 2e).
 - ⬜ **Assinatura** do índice (ed25519).
 
 ## Etapa 4 — Rede
@@ -74,7 +84,7 @@ programa precisa ser portado e compilado para o PeachOS.
 - ⬜ **Estado da FPU/SSE na troca de tarefa** (`fxsave`/`fxrstor`): hoje o
   kernel não salva os registradores de ponto flutuante; o primeiro programa
   com `float` corromperia os outros. Pequeno e urgente antes de portar
-  qualquer coisa.
+  qualquer coisa, e pré-requisito do Rust (etapa 6).
 - ⬜ **Relógio**: `time`/`gettimeofday` (o RTC já existe no kernel).
 - ⬜ **`fork`/`exec`/`waitpid`, pipes (`|`) e sinais** (`kill` com sinal,
   `SIGINT` em vez de matar direto).
@@ -85,6 +95,29 @@ programa precisa ser portado e compilado para o PeachOS.
 - ⬜ **Primeiros portes**: um interpretador (Lua), um editor de texto.
 - ⬜ (longo prazo) **TCP + HTTP** com índice assinado para baixar da
   internet; TLS depois.
+
+## Etapa 6 — Outras linguagens
+
+O C continua sendo a língua do kernel e da libpeach, mas nada impede
+programas em outras linguagens: tudo o que eles precisam é falar a ABI
+congelada (`include/peachos/`), e viram pacotes como qualquer outro.
+
+- ⬜ **C++ sem runtime**: o `crt0` chamar os construtores globais
+  (`.init_array`) e `operator new`/`delete` sobre o `malloc`; sem exceções
+  nem RTTI no começo.
+- ⬜ **Rust `no_std` na userland**: um *target* i686 próprio (JSON, com o
+  `programs/user.ld`), `-Zbuild-std=core,alloc` (Rust *nightly* no Docker),
+  um crate `peachos-sys` com as syscalls via `extern "C"` gerado da ABI,
+  `#[global_allocator]` sobre o `malloc` e `panic_handler` que chama `exit`.
+  Já dá `Vec`, `String`, `Box` e o *borrow checker*.
+  **Atenção:** os *targets* i686 do Rust usam SSE2 até para copiar structs,
+  então antes vem o `fxsave`/`fxrstor` da etapa 5 (ou, provisoriamente,
+  compilar com `-sse,+soft-float`).
+- ⬜ **Rust com `std`**: implementar a camada `std::sys` para o PeachOS,
+  como o Redox fez. Depende do POSIX da etapa 5 (processos, pipes, tempo).
+- ⬜ (avaliar) **Rust no kernel**, no estilo do Rust for Linux: uma
+  `staticlib` `no_std` ligada ao kernel, começando pelo código que lê dados
+  não confiáveis (carregador ELF, FAT, pilha de rede).
 
 ## Robustez do kernel (ao longo do caminho)
 
