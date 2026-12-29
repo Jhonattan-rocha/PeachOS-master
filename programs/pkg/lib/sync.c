@@ -149,67 +149,184 @@ static int fetch_to_cache(struct pkg_db* db, const struct pkg_sync* sync, const 
     return PKG_OK;
 }
 
-int pkg_sync_install(struct pkg_db* db, const char* name, const struct pkg_options* opts)
+/* "frase-dados 1.0.0-1, libfoo 2.0-1 -> 2.1-1" */
+static void describe_plan(const struct pkg_plan* plan, const struct pkg_installed* installed, char* out,
+                          size_t size)
+{
+    out[0] = '\0';
+    for (int i = 0; i < plan->count; i++)
+    {
+        const struct pkg_manifest* m = &plan->items[i].e->m;
+        size_t len = strlen(out);
+        int index = plan->items[i].upgrade ? pkg_installed_find(installed, m->name) : -1;
+        if (index >= 0)
+        {
+            snprintf(out + len, size - len, "%s%s %s -> %s", i ? ", " : "", m->name,
+                     installed->items[index].m.version, m->version);
+        }
+        else
+        {
+            snprintf(out + len, size - len, "%s%s %s", i ? ", " : "", m->name, m->version);
+        }
+    }
+}
+
+/*
+ * Confere o plano e o executa, pacote a pacote: baixa (ou usa o cache) e
+ * instala ou atualiza. Cada um é uma transação; se um falhar, a mensagem
+ * diz quais já entraram.
+ */
+static int run_plan(struct pkg_db* db, const struct pkg_sync* sync, const struct pkg_plan* plan,
+                    const struct pkg_installed* installed, const struct pkg_options* opts)
+{
+    int res = pkg_plan_check(plan, installed, opts);
+    if (res != PKG_OK)
+    {
+        return res;
+    }
+    if (plan->count > 1 || (plan->count == 1 && plan->items[0].upgrade))
+    {
+        char list[512];
+        describe_plan(plan, installed, list, sizeof(list));
+        notice(opts, "plano: %s", list);
+    }
+
+    char done[256] = "";
+    for (int i = 0; res == PKG_OK && i < plan->count; i++)
+    {
+        const struct pkg_sync_entry* e = plan->items[i].e;
+        bool upgrade = plan->items[i].upgrade;
+        char cached[PKG_PATH_MAX];
+        res = fetch_to_cache(db, sync, e, cached, opts);
+        if (res == PKG_OK)
+        {
+            res = upgrade ? pkg_upgrade(db, cached, opts) : pkg_install(db, cached, opts);
+        }
+        if (res == PKG_OK)
+        {
+            notice(opts, "%s %s %s", e->m.name, e->m.version, upgrade ? "atualizado" : "instalado");
+            size_t len = strlen(done);
+            snprintf(done + len, sizeof(done) - len, "%s%s", done[0] ? ", " : "", e->m.name);
+        }
+        else if (done[0])
+        {
+            res = pkg_fail_wrap(res, "ja feitos neste comando: %s; parou em '%s'", done, e->m.name);
+        }
+    }
+    return res;
+}
+
+/* Carrega o que os comandos de repositório precisam (e termina quedas). */
+static int sync_begin(struct pkg_db* db, const struct pkg_options* opts, struct pkg_sync* sync,
+                      struct pkg_installed* installed)
 {
     int res = pkg_recover(db, opts);
     if (res < 0)
     {
         return res;
     }
+    res = pkg_sync_load(db, sync);
+    if (res != PKG_OK)
+    {
+        return res;
+    }
+    res = pkg_installed_load(db, installed);
+    if (res != PKG_OK)
+    {
+        pkg_sync_free(sync);
+    }
+    return res;
+}
 
+int pkg_sync_install(struct pkg_db* db, const char* name, const struct pkg_options* opts)
+{
     struct pkg_sync sync;
     struct pkg_installed installed;
     struct pkg_plan plan = { 0 };
-    res = pkg_sync_load(db, &sync);
+    int res = sync_begin(db, opts, &sync, &installed);
     if (res != PKG_OK)
     {
         return res;
     }
-    res = pkg_installed_load(db, &installed);
-    if (res != PKG_OK)
-    {
-        pkg_sync_free(&sync);
-        return res;
-    }
-
     res = pkg_plan_add(&plan, &sync, &installed, name);
-    if (res == PKG_OK) res = pkg_plan_check(&plan, &installed, opts);
-    pkg_installed_free(&installed);   /* cada pkg_install recarrega o seu */
+    if (res == PKG_OK) res = run_plan(db, &sync, &plan, &installed, opts);
+    pkg_plan_free(&plan);
+    pkg_installed_free(&installed);
+    pkg_sync_free(&sync);
+    return res;
+}
 
-    if (res == PKG_OK && plan.count > 1)
+/* Inserção: poucos itens, e a libpeach não tem qsort. */
+static void sort_names(const char** names, int count)
+{
+    for (int i = 1; i < count; i++)
     {
-        char list[256] = "";
-        for (int i = 0; i < plan.count; i++)
+        const char* item = names[i];
+        int j = i;
+        for (; j > 0 && strcmp(names[j - 1], item) > 0; j--)
         {
-            size_t len = strlen(list);
-            snprintf(list + len, sizeof(list) - len, "%s%s %s", i ? ", " : "", plan.items[i]->m.name,
-                     plan.items[i]->m.version);
+            names[j] = names[j - 1];
         }
-        notice(opts, "plano: %s", list);
+        names[j] = item;
+    }
+}
+
+int pkg_sync_upgrade(struct pkg_db* db, char** names, int count, const struct pkg_options* opts)
+{
+    struct pkg_sync sync;
+    struct pkg_installed installed;
+    struct pkg_plan plan = { 0 };
+    int res = sync_begin(db, opts, &sync, &installed);
+    if (res != PKG_OK)
+    {
+        return res;
     }
 
-    char done[256] = "";
-    for (int i = 0; res == PKG_OK && i < plan.count; i++)
+    if (count == 0)
     {
-        const struct pkg_sync_entry* e = plan.items[i];
-        char cached[PKG_PATH_MAX];
-        res = fetch_to_cache(db, &sync, e, cached, opts);
-        if (res == PKG_OK)
+        /* Todos os instalados com versão mais nova no 1º repositório que os
+         * tem, em ordem alfabética (o plano sai igual em toda máquina). */
+        const char** all = malloc(sizeof(char*) * (size_t)(installed.count + 1));
+        res = all ? PKG_OK : pkg_fail(PKG_ENOMEM, "sem memoria");
+        for (int i = 0; res == PKG_OK && i < installed.count; i++)
         {
-            res = pkg_install(db, cached, opts);
+            all[i] = installed.items[i].m.name;
         }
         if (res == PKG_OK)
         {
-            notice(opts, "%s %s instalado", e->m.name, e->m.version);
-            size_t len = strlen(done);
-            snprintf(done + len, sizeof(done) - len, "%s%s", done[0] ? ", " : "", e->m.name);
+            sort_names(all, installed.count);
         }
-        else if (done[0])
+        for (int i = 0; res == PKG_OK && i < installed.count; i++)
         {
-            res = pkg_fail_wrap(res, "ja instalados neste comando: %s; parou em '%s'", done, e->m.name);
+            const struct pkg_sync_entry* e = pkg_sync_find(&sync, all[i]);
+            int index = pkg_installed_find(&installed, all[i]);
+            if (e && pkg_vercmp(e->m.version, installed.items[index].m.version) > 0)
+            {
+                res = pkg_plan_upgrade(&plan, &sync, &installed, all[i]);
+            }
         }
+        free(all);
+    }
+    for (int i = 0; res == PKG_OK && i < count; i++)
+    {
+        res = pkg_plan_upgrade(&plan, &sync, &installed, names[i]);
+        if (res == PKG_EEXIST)
+        {
+            notice(opts, "%s", pkg_error_detail());   /* já na mais nova: não é erro */
+            res = PKG_OK;
+        }
+    }
+
+    if (res == PKG_OK && plan.count == 0)
+    {
+        notice(opts, "tudo atualizado");
+    }
+    else if (res == PKG_OK)
+    {
+        res = run_plan(db, &sync, &plan, &installed, opts);
     }
     pkg_plan_free(&plan);
+    pkg_installed_free(&installed);
     pkg_sync_free(&sync);
     return res;
 }

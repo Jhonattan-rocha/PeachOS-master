@@ -23,6 +23,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from peachos_vm import PeachVM, VMError  # noqa: E402
 
+ROOT = Path(__file__).resolve().parents[2]
+
 TESTS = []
 
 
@@ -494,6 +496,64 @@ def repositorio(vm: PeachVM) -> None:
     fsck_ok(vm.disks[1])
 
 
+def repositorio_novo(path: Path) -> None:
+    """Disco com o repositório "novo": frase-dados 1.1.0-1 (um provérbio a
+    mais) e pkg 2.0.0-2 (o mesmo programa, revisão nova), feitos com as
+    ferramentas e os binários do build."""
+    work = path.parent / "novo"
+    data = work / "frase-dados" / "SHARE" / "frase"
+    data.mkdir(parents=True)
+    original = (ROOT / "packages/frase-dados/files/SHARE/frase/frases.txt").read_text()
+    (data / "frases.txt").write_text(original + "Novo proverbio da versao 1.1.\n")
+    pkgs = work / "pkgs"
+    pkgs.mkdir()
+
+    def run(*cmd: str) -> None:
+        subprocess.run([sys.executable, *cmd], check=True, capture_output=True, cwd=ROOT)
+
+    run("tools/mkpkg.py", "--name", "frase-dados", "--version", "1.1.0-1", "--license", "dominio-publico",
+        "--description", "Proverbios populares para o programa frase",
+        "--tree", str(work / "frase-dados"), "-o", str(pkgs / "frase-dados.pkg"))
+    run("tools/mkpkg.py", "--info", "programs/pkg/package.info", "--version", "2.0.0-2",
+        "--file", "BIN/pkg.elf=build/strip/pkg.elf", "-o", str(pkgs / "pkg.pkg"))
+    run("tools/mkrepo.py", "--name", "novo", "--output", str(work / "repo"),
+        str(pkgs / "frase-dados.pkg"), str(pkgs / "pkg.pkg"))
+    run("tools/mkimage.py", "--label", "NOVO", "--size", "16", "--volume-id", "D1050002",
+        "--tree", f"REPO={work / 'repo'}", "--output", str(path))
+
+
+@test(disks={1: "disk1.img", 3: repositorio_novo})
+def atualizacao(vm: PeachVM) -> None:
+    """pkg upgrade: o repositório "novo" (2:/) tem versões mais novas do
+    frase-dados e do próprio pkg, que se atualiza enquanto roda. O REPOS
+    editado pelo usuário é mantido (o pacote não o mudou: nada de .pkgnew)."""
+    contains(vm.run("pkg update", timeout=60), "base: 9 pacote(s)")
+    contains(vm.run("pkg install frase", timeout=120), "frase 1.0.0-1 instalado")
+    contains(vm.run("pkg upgrade", timeout=60), "tudo atualizado")
+
+    # O usuário acrescenta o repositório novo, ANTES do base.
+    vm.run("echo [novo] > 0:/ETC/PKG/REPOS")
+    vm.run("echo origin = 2:/REPO >> 0:/ETC/PKG/REPOS")
+    vm.run("echo [base] >> 0:/ETC/PKG/REPOS")
+    vm.run("echo origin = 1:/REPO >> 0:/ETC/PKG/REPOS")
+    contains(vm.run("pkg update", timeout=60), "novo: 2 pacote(s) em 2:/REPO", "base: 9 pacote(s)")
+    contains(vm.run("pkg search frase", timeout=30), "novo/frase-dados 1.1.0-1 [instalado: 1.0.0-1]")
+
+    out = vm.run("pkg upgrade", timeout=180)
+    contains(out, "plano: frase-dados 1.0.0-1 -> 1.1.0-1, pkg 2.0.0-1 -> 2.0.0-2",
+             "frase-dados 1.1.0-1 atualizado", "pkg 2.0.0-2 atualizado")
+    expect("pkgnew" not in out, "o REPOS do usuário deveria ficar sem .pkgnew", out)
+    contains(vm.run("frase 10"), "Novo proverbio da versao 1.1.")
+    contains(vm.run("pkg info pkg", timeout=30), "Versao        2.0.0-2")
+    contains(vm.run("cat 0:/ETC/PKG/REPOS"), "origin = 2:/REPO")
+    contains(vm.run("pkg check", timeout=60), "0:/ETC/PKG/REPOS configuracao modificada (normal)",
+             "tudo certo")
+    contains(vm.run("pkg upgrade", timeout=60), "tudo atualizado")   # o pkg novo funciona
+    desliga_e_confere_disco(vm)
+    fsck_ok(vm.disks[1])
+    fsck_ok(vm.disks[3])
+
+
 @test
 def pkg_recupera_queda_de_energia(vm: PeachVM) -> None:
     """O diário de transação no FAT16 de verdade (no host ele é testado em
@@ -506,7 +566,7 @@ def pkg_recupera_queda_de_energia(vm: PeachVM) -> None:
     contains(vm.run(f"pkg install {cache} --interrupt-after 1", timeout=60),
              "interrompido no passo 1", "codigo 1")
     out = vm.run("pkg list", timeout=30)
-    contains(out, "descartando a instalacao incompleta de 'hello'")
+    contains(out, "descartando a operacao incompleta de 'hello'")
     expect("hello " not in out, "hello não pode aparecer instalado", out)
 
     # Depois da confirmação: a próxima execução termina.

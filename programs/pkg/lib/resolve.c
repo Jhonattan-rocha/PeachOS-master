@@ -12,7 +12,7 @@ static bool plan_has(const struct pkg_plan* plan, const struct pkg_sync_entry* e
 {
     for (int i = 0; i < plan->count; i++)
     {
-        if (plan->items[i] == e)
+        if (plan->items[i].e == e)
         {
             return true;
         }
@@ -24,7 +24,7 @@ static bool plan_satisfies(const struct pkg_plan* plan, const struct pkg_dep* de
 {
     for (int i = 0; i < plan->count; i++)
     {
-        if (pkg_satisfies(&plan->items[i]->m, dep))
+        if (pkg_satisfies(&plan->items[i].e->m, dep))
         {
             return true;
         }
@@ -32,12 +32,12 @@ static bool plan_satisfies(const struct pkg_plan* plan, const struct pkg_dep* de
     return false;
 }
 
-static int plan_append(struct pkg_plan* plan, const struct pkg_sync_entry* e)
+static int plan_append(struct pkg_plan* plan, const struct pkg_sync_entry* e, bool upgrade)
 {
     if (plan->count == plan->capacity)
     {
         int capacity = plan->capacity ? plan->capacity * 2 : 8;
-        const struct pkg_sync_entry** items = realloc(plan->items, (size_t)capacity * sizeof(*items));
+        struct pkg_plan_item* items = realloc(plan->items, (size_t)capacity * sizeof(*items));
         if (!items)
         {
             return pkg_fail(PKG_ENOMEM, "sem memoria para o plano");
@@ -45,7 +45,7 @@ static int plan_append(struct pkg_plan* plan, const struct pkg_sync_entry* e)
         plan->items = items;
         plan->capacity = capacity;
     }
-    plan->items[plan->count++] = e;
+    plan->items[plan->count++] = (struct pkg_plan_item){ .e = e, .upgrade = upgrade };
     return PKG_OK;
 }
 
@@ -111,10 +111,19 @@ static int visit(struct walk* w, const struct pkg_sync_entry* e)
             continue;
         }
         const struct pkg_sync_entry* provider = pkg_sync_provider(w->sync, &dep);
+        int installed = provider ? pkg_installed_find(w->installed, provider->m.name) : -1;
         if (!provider)
         {
             res = pkg_fail(PKG_EDEPEND, "'%s' precisa de '%s', que nenhum repositorio tem", e->m.name,
                            e->m.depends.items[i]);
+        }
+        else if (installed >= 0 &&
+                 pkg_vercmp(provider->m.version, w->installed->items[installed].m.version) <= 0)
+        {
+            /* só serviria voltando de versão: isso nunca é automático */
+            res = pkg_fail(PKG_EDEPEND, "'%s' precisa de '%s'; o instalado e %s %s", e->m.name,
+                           e->m.depends.items[i], provider->m.name,
+                           w->installed->items[installed].m.version);
         }
         else
         {
@@ -122,7 +131,11 @@ static int visit(struct walk* w, const struct pkg_sync_entry* e)
         }
     }
     w->depth--;
-    return res == PKG_OK ? plan_append(w->plan, e) : res;
+    if (res != PKG_OK)
+    {
+        return res;
+    }
+    return plan_append(w->plan, e, pkg_installed_find(w->installed, e->m.name) >= 0);
 }
 
 int pkg_plan_add(struct pkg_plan* plan, const struct pkg_sync* sync,
@@ -150,18 +163,76 @@ int pkg_plan_add(struct pkg_plan* plan, const struct pkg_sync* sync,
     return visit(&w, e);
 }
 
+int pkg_plan_upgrade(struct pkg_plan* plan, const struct pkg_sync* sync,
+                     const struct pkg_installed* installed, const char* name)
+{
+    int index = pkg_installed_find(installed, name);
+    if (index < 0)
+    {
+        return pkg_fail(PKG_ENOENT, "'%s' nao esta instalado", name);
+    }
+    const struct pkg_sync_entry* e = pkg_sync_find(sync, name);   /* vale o 1º repositório */
+    if (!e)
+    {
+        return pkg_fail(PKG_ENOENT, "nenhum repositorio tem o pacote '%s'", name);
+    }
+    if (pkg_vercmp(e->m.version, installed->items[index].m.version) <= 0)
+    {
+        return pkg_fail(PKG_EEXIST, "'%s' ja esta na versao mais nova (%s)", name,
+                        installed->items[index].m.version);
+    }
+    struct walk w = { .plan = plan, .sync = sync, .installed = installed };
+    return visit(&w, e);
+}
+
 /* Algum pacote de @p plan (fora o de índice @p skip) satisfaz @p dep? */
 static const struct pkg_sync_entry* plan_provider(const struct pkg_plan* plan, const struct pkg_dep* dep,
                                                   int skip)
 {
     for (int i = 0; i < plan->count; i++)
     {
-        if (i != skip && pkg_satisfies(&plan->items[i]->m, dep))
+        if (i != skip && pkg_satisfies(&plan->items[i].e->m, dep))
         {
-            return plan->items[i];
+            return plan->items[i].e;
         }
     }
     return NULL;
+}
+
+/* O instalado @p name sai no estado final (o plano o atualiza)? */
+static bool replaced(const struct pkg_plan* plan, const char* name)
+{
+    for (int i = 0; i < plan->count; i++)
+    {
+        if (plan->items[i].upgrade && strcmp(plan->items[i].e->m.name, name) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* @p dep é satisfeita no estado final por alguém que não seja @p self? */
+static bool final_satisfies(const struct pkg_plan* plan, const struct pkg_installed* installed,
+                            const struct pkg_dep* dep, const char* self)
+{
+    for (int i = 0; i < plan->count; i++)
+    {
+        const struct pkg_manifest* m = &plan->items[i].e->m;
+        if (strcmp(m->name, self) != 0 && pkg_satisfies(m, dep))
+        {
+            return true;
+        }
+    }
+    for (int i = 0; i < installed->count; i++)
+    {
+        const struct pkg_manifest* m = &installed->items[i].m;
+        if (strcmp(m->name, self) != 0 && !replaced(plan, m->name) && pkg_satisfies(m, dep))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 int pkg_plan_check(const struct pkg_plan* plan, const struct pkg_installed* installed,
@@ -169,7 +240,7 @@ int pkg_plan_check(const struct pkg_plan* plan, const struct pkg_installed* inst
 {
     for (int i = 0; i < plan->count; i++)
     {
-        const struct pkg_manifest* m = &plan->items[i]->m;
+        const struct pkg_manifest* m = &plan->items[i].e->m;
         if (opts && opts->arch && strcmp(m->arch, opts->arch) != 0)
         {
             return pkg_fail(PKG_EINCOMPATIBLE, "'%s' e para %s; este sistema e %s", m->name, m->arch,
@@ -181,6 +252,17 @@ int pkg_plan_check(const struct pkg_plan* plan, const struct pkg_installed* inst
                             m->abi, opts->abi);
         }
 
+        for (int d = 0; d < m->depends.count; d++)
+        {
+            struct pkg_dep dep;
+            if (pkg_dep_parse(m->depends.items[d], &dep) == PKG_OK &&
+                !final_satisfies(plan, installed, &dep, m->name))
+            {
+                return pkg_fail(PKG_EDEPEND, "'%s' precisa de '%s', que o plano deixaria sem ninguem",
+                                m->name, m->depends.items[d]);
+            }
+        }
+
         for (int c = 0; c < m->conflicts.count; c++)
         {
             struct pkg_dep conflict;
@@ -188,11 +270,15 @@ int pkg_plan_check(const struct pkg_plan* plan, const struct pkg_installed* inst
             {
                 continue;
             }
-            int index = pkg_installed_provider(installed, &conflict, -1);
-            if (index >= 0)
+            for (int p = 0; p < installed->count; p++)
             {
-                return pkg_fail(PKG_ECONFLICT, "'%s' conflita com '%s', que esta instalado", m->name,
-                                installed->items[index].m.name);
+                const struct pkg_manifest* other = &installed->items[p].m;
+                if (strcmp(other->name, m->name) != 0 && !replaced(plan, other->name) &&
+                    pkg_satisfies(other, &conflict))
+                {
+                    return pkg_fail(PKG_ECONFLICT, "'%s' conflita com '%s', que esta instalado", m->name,
+                                    other->name);
+                }
             }
             const struct pkg_sync_entry* other = plan_provider(plan, &conflict, i);
             if (other)
@@ -204,6 +290,10 @@ int pkg_plan_check(const struct pkg_plan* plan, const struct pkg_installed* inst
         for (int p = 0; p < installed->count; p++)
         {
             const struct pkg_manifest* other = &installed->items[p].m;
+            if (strcmp(other->name, m->name) == 0 || replaced(plan, other->name))
+            {
+                continue;   /* a versão que sai não conta */
+            }
             for (int c = 0; c < other->conflicts.count; c++)
             {
                 struct pkg_dep conflict;
@@ -213,6 +303,28 @@ int pkg_plan_check(const struct pkg_plan* plan, const struct pkg_installed* inst
                     return pkg_fail(PKG_ECONFLICT, "'%s', que esta instalado, conflita com '%s'",
                                     other->name, m->name);
                 }
+            }
+        }
+    }
+
+    /* Quem fica como está e estava satisfeito continua satisfeito? (Uma
+     * dependência que já estava quebrada antes não é culpa deste plano.) */
+    for (int p = 0; p < installed->count; p++)
+    {
+        const struct pkg_manifest* other = &installed->items[p].m;
+        if (replaced(plan, other->name))
+        {
+            continue;
+        }
+        for (int d = 0; d < other->depends.count; d++)
+        {
+            struct pkg_dep dep;
+            if (pkg_dep_parse(other->depends.items[d], &dep) == PKG_OK &&
+                pkg_installed_provider(installed, &dep, p) >= 0 &&
+                !final_satisfies(plan, installed, &dep, other->name))
+            {
+                return pkg_fail(PKG_EDEPEND, "o plano quebraria '%s', que precisa de '%s'", other->name,
+                                other->depends.items[d]);
             }
         }
     }

@@ -36,6 +36,8 @@ static int usage(void)
            "  update                         atualiza os indices dos repositorios\n"
            "  install NOME|ARQUIVO.pkg...    instala (de um repositorio, com as\n"
            "                                 dependencias, ou de um arquivo)\n"
+           "  upgrade [NOME|ARQUIVO.pkg...]  atualiza (sem nomes: tudo o que os\n"
+           "                                 repositorios tem mais novo)\n"
            "  remove NOME [--force]          remove um pacote instalado\n"
            "  list                           lista os pacotes instalados\n"
            "  search [TEXTO]                 procura nos repositorios\n"
@@ -47,7 +49,8 @@ static int usage(void)
            "  vercmp A B                     compara versoes (-1, 0 ou 1)\n"
            "\n"
            "--force: no install, sobrescreve arquivos sem dono; no remove,\n"
-           "remove mesmo pacote essencial ou do qual outros dependem.\n"
+           "remove mesmo pacote essencial ou do qual outros dependem; no\n"
+           "upgrade de um arquivo, aceita versao igual ou mais antiga.\n"
            "--interrupt-after N (testes): simula queda de energia no passo N.\n");
     return 2;
 }
@@ -357,6 +360,39 @@ static int cmd_install(int argc, char** argv)
     return res == PKG_OK ? 0 : report(res);
 }
 
+/* pkg upgrade: sem argumentos, tudo; nomes vêm dos repositórios (num plano
+ * só); arquivos atualizam direto. */
+static int cmd_upgrade(int argc, char** argv)
+{
+    struct pkg_db db;
+    struct pkg_options opts = system_options();
+    opts.interrupt_after = interrupt_after;
+    int res = pkg_db_open(&db, root, false);
+
+    char* names[16];
+    int count = 0;
+    for (int i = 0; res == PKG_OK && i < argc; i++)
+    {
+        if (!looks_like_file(argv[i]))
+        {
+            names[count++] = argv[i];
+            continue;
+        }
+        res = pkg_upgrade(&db, argv[i], &opts);
+        struct pkg_package pkg;
+        if (res == PKG_OK && pkg_package_open(argv[i], &pkg) == PKG_OK)
+        {
+            printf("%s atualizado para %s\n", pkg.manifest.name, pkg.manifest.version);
+            pkg_package_close(&pkg);
+        }
+    }
+    if (res == PKG_OK && (count > 0 || argc == 0))
+    {
+        res = pkg_sync_upgrade(&db, names, count, &opts);
+    }
+    return res == PKG_OK ? 0 : report(res);
+}
+
 static int cmd_update(int argc, char** argv)
 {
     if (argc != 0)
@@ -631,7 +667,7 @@ static const struct command commands[] = {
     { "install", cmd_install }, { "remove", cmd_remove }, { "list", cmd_list },
     { "info", cmd_info },       { "files", cmd_files },   { "owns", cmd_owns },
     { "check", cmd_check },     { "verify", cmd_verify }, { "update", cmd_update },
-    { "search", cmd_search },
+    { "search", cmd_search },   { "upgrade", cmd_upgrade },
 };
 
 int main(int argc, char** argv)

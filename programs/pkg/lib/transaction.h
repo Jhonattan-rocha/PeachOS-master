@@ -23,6 +23,9 @@
  *                      já saíram foram movidos antes da queda.
  *   remover-<nome>/    o registro que saiu de LOCAL/ (pkg_db_detach): diz
  *                      quais arquivos ainda precisam ser apagados.
+ *   atualizar-<nome>/  como instalar-, mais ANTIGO-PKGINFO e ANTIGO-FILES
+ *                      (o registro da versão que sai): o que apagar e quais
+ *                      configurações o usuário mudou.
  *
  * Toda operação chama pkg_recover antes de começar, então nunca existe
  * mais de uma pendente.
@@ -62,6 +65,16 @@ int pkg_install(struct pkg_db* db, const char* package_path, const struct pkg_op
  * Diretórios só saem se ficarem vazios e nenhum outro pacote os listar.
  */
 int pkg_remove(struct pkg_db* db, const char* name, const struct pkg_options* opts);
+
+/**
+ * Troca a versão instalada pela do arquivo @p package_path, numa transação
+ * só. Recusa versão igual (PKG_EEXIST) ou mais antiga (PKG_EINVAL), a não
+ * ser com force, e recusa se algum instalado que dependia da versão antiga
+ * deixar de ser satisfeito (PKG_EDEPEND). Configuração (`backup`) mudada
+ * pelo usuário é mantida; se o pacote também a mudou, a nova vai para
+ * ARQUIVO.pkgnew. Arquivos que a versão nova não tem mais são apagados.
+ */
+int pkg_upgrade(struct pkg_db* db, const char* package_path, const struct pkg_options* opts);
 
 /** Termina ou descarta operações interrompidas. Devolve quantas tratou. */
 int pkg_recover(struct pkg_db* db, const struct pkg_options* opts);

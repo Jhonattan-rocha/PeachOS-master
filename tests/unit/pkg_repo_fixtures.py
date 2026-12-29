@@ -11,6 +11,8 @@ mkrepo.py de verdade.
                  precisa-novo (libfoo>=3.0), futuro (abi 99), briga
                  (depende de libfoo e conflita com foo)
     extra/       "extra": libfoo 3.0 (o base tem a 2.0: a ordem importa)
+    novo/        "novo": libfoo 2.1, frase-dados 1.1, app 1.1 (que passa a
+                 depender de novidade), novidade, pede-novo (libfoo>=2.1)
     corrompido/  "base" com o INDEX certo, mas frase-dados alterado
     quebrado/    "base" com um INDEX inválido
 """
@@ -68,8 +70,27 @@ base_pkgs = [
     # [libfoo, briga] conflita consigo mesmo
     make("briga", "--depend", "libfoo", "--conflict", "foo",
          "--file", f"BIN/briga.elf={content('briga.elf', b'b')}"),
+    # preso à libfoo 2.0: impede atualizar a libfoo para a 2.1 do "novo"
+    make("preso", "--depend", "libfoo<2.1", "--file", f"BIN/preso.elf={content('preso.elf', b'p')}"),
 ]
 mkrepo("base", out / "repo", base_pkgs)
+
+# "novo": versões mais novas, para pkg upgrade (vem ANTES do base no REPOS).
+frases_novas = content("frases-novas.txt", b"Agua mole em pedra dura\nDevagar se vai ao longe\n")
+novo_pkgs = [
+    make("libfoo", "--provide", "foo=2.1", "--file",
+         f"LIB/libfoo.txt={content('libfoo21.txt', b'foo 2.1')}", version="2.1-1", out_name="libfoo21"),
+    make("frase-dados", "--file", f"SHARE/frase/frases.txt={frases_novas}", version="1.1-1",
+         out_name="frase-dados11"),
+    # a versão nova do app precisa de um pacote que a antiga não precisava
+    make("app", "--depend", "foo>=2.0", "--depend", "base", "--depend", "novidade",
+         "--file", f"BIN/app.elf={content('app11.elf', b'app 1.1')}", version="1.1-1", out_name="app11"),
+    make("novidade", "--file", f"BIN/novidade.elf={content('novidade.elf', b'n')}"),
+    # só a libfoo 2.1 serve: instalar este ATUALIZA a libfoo
+    make("pede-novo", "--depend", "libfoo>=2.1",
+         "--file", f"BIN/pede-novo.elf={content('pede-novo.elf', b'p')}"),
+]
+mkrepo("novo", out / "novo", novo_pkgs)
 
 libfoo3 = make("libfoo", "--provide", "foo=3.0", "--file",
                f"LIB/libfoo.txt={content('libfoo3.txt', b'foo 3.0')}", version="3.0-1", out_name="libfoo3")

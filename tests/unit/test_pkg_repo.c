@@ -74,6 +74,31 @@ static void write_repos(const char* first, const char* second)
     CHECK_EQ(pkg_fs_write_all(at(PKG_REPOS_FILE), text, strlen(text)), PKG_OK);
 }
 
+/* REPOS com nomes à escolha: repos_named("novo", "novo", "base", "repo"). */
+static void repos_named(const char* name1, const char* dir1, const char* name2, const char* dir2)
+{
+    char text[1024];
+    int n = snprintf(text, sizeof(text), "[%s]\norigin = %s/%s\n", name1, dir, dir1);
+    if (name2)
+    {
+        snprintf(text + n, sizeof(text) - (size_t)n, "[%s]\norigin = %s/%s\n", name2, dir, dir2);
+    }
+    CHECK_EQ(pkg_fs_mkdirs(root, "ETC/PKG"), PKG_OK);
+    CHECK_EQ(pkg_fs_write_all(at(PKG_REPOS_FILE), text, strlen(text)), PKG_OK);
+}
+
+static bool version_is(const char* name, const char* version)
+{
+    struct pkg_manifest m;
+    if (pkg_db_get(&db, name, &m) != PKG_OK)
+    {
+        return false;
+    }
+    bool same = strcmp(m.version, version) == 0;
+    pkg_manifest_free(&m);
+    return same;
+}
+
 static void fresh_root(void)
 {
     CHECK_EQ(pkg_fs_remove_tree(root), PKG_OK);
@@ -206,12 +231,12 @@ TEST(update_and_load)
 
     notices_text[0] = '\0';
     CHECK_EQ(pkg_update(&db, &opts), PKG_OK);
-    CHECK(strstr(notices_text, "base: 12 pacote(s)") != NULL);
+    CHECK(strstr(notices_text, "base: 13 pacote(s)") != NULL);
     CHECK(strstr(notices_text, "extra: 1 pacote(s)") != NULL);
     CHECK(exists("VAR/LIB/PKG/SYNC/base") && exists("VAR/LIB/PKG/SYNC/extra"));
 
     CHECK_EQ(pkg_sync_load(&db, &sync), PKG_OK);
-    CHECK_EQ(sync.count, 13);
+    CHECK_EQ(sync.count, 14);
     const struct pkg_sync_entry* libfoo = pkg_sync_find(&sync, "libfoo");
     CHECK(libfoo && libfoo->repo == 0 && strcmp(libfoo->m.version, "2.0-1") == 0);   /* o 1º repo */
     struct pkg_dep dep;
@@ -229,7 +254,7 @@ TEST(update_and_load)
     CHECK(detail_has("base:"));
     CHECK(!exists("VAR/LIB/PKG/SYNC/.novo-base"));
     CHECK_EQ(pkg_sync_load(&db, &sync), PKG_OK);
-    CHECK_EQ(sync.count, 12);
+    CHECK_EQ(sync.count, 13);
     pkg_sync_free(&sync);
 
     /* Uma origem fora do ar não impede as outras. */
@@ -264,8 +289,8 @@ static int plan_for(const char* name, char* out, size_t size)
     for (int i = 0; i < plan.count; i++)
     {
         size_t len = strlen(out);
-        snprintf(out + len, size - len, "%s%s=%s", i ? " " : "", plan.items[i]->m.name,
-                 plan.items[i]->m.version);
+        snprintf(out + len, size - len, "%s%s%s=%s", i ? " " : "", plan.items[i].upgrade ? "^" : "",
+                 plan.items[i].e->m.name, plan.items[i].e->m.version);
     }
     pkg_plan_free(&plan);
     pkg_installed_free(&set);
@@ -373,8 +398,98 @@ TEST(stops_midway_and_says_so)
     CHECK_EQ(pkg_fs_mkdirs(root, "BIN"), PKG_OK);
     CHECK_EQ(pkg_fs_write_all(at("BIN/frase.elf"), "meu", 3), PKG_OK);   /* sem dono */
     CHECK_EQ(pkg_sync_install(&db, "frase", &opts), PKG_ECONFLICT);
-    CHECK(detail_has("ja instalados neste comando: frase-dados; parou em 'frase'"));
+    CHECK(detail_has("ja feitos neste comando: frase-dados; parou em 'frase'"));
     CHECK(installed("frase-dados") && !installed("frase"));
+}
+
+/* ---- upgrade ------------------------------------------------------------- */
+
+TEST(upgrade_from_repositories)
+{
+    fresh_root();
+    repos_named("base", "repo", NULL, NULL);
+    CHECK_EQ(pkg_update(&db, &opts), PKG_OK);
+    CHECK_EQ(pkg_sync_install(&db, "app", &opts), PKG_OK);     /* libfoo 2.0, base, app 1.0 */
+    CHECK_EQ(pkg_sync_install(&db, "frase", &opts), PKG_OK);   /* frase-dados 1.0, frase */
+
+    notices_text[0] = '\0';
+    CHECK_EQ(pkg_sync_upgrade(&db, NULL, 0, &opts), PKG_OK);
+    CHECK(strstr(notices_text, "tudo atualizado") != NULL);
+
+    /* O "novo" vem primeiro: as versões dele valem. */
+    repos_named("novo", "novo", "base", "repo");
+    CHECK_EQ(pkg_update(&db, &opts), PKG_OK);
+    notices_text[0] = '\0';
+    CHECK_EQ(pkg_sync_upgrade(&db, NULL, 0, &opts), PKG_OK);
+    /* em ordem alfabética, com a dependência nova antes do app */
+    CHECK(strstr(notices_text, "plano: novidade 1.0-1, app 1.0-1 -> 1.1-1, frase-dados 1.0-1 -> 1.1-1, "
+                               "libfoo 2.0-1 -> 2.1-1") != NULL);
+    CHECK(strstr(notices_text, "app 1.1-1 atualizado") != NULL);
+    CHECK(version_is("app", "1.1-1") && version_is("libfoo", "2.1-1") && version_is("frase-dados", "1.1-1"));
+    CHECK(version_is("novidade", "1.0-1") && version_is("frase", "1.0-1"));
+    const char* names[] = { "app", "libfoo", "frase-dados", "novidade" };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    {
+        CHECK_EQ(pkg_check(&db, names[i], NULL, NULL), 0);
+    }
+
+    notices_text[0] = '\0';
+    CHECK_EQ(pkg_sync_upgrade(&db, NULL, 0, &opts), PKG_OK);
+    CHECK(strstr(notices_text, "tudo atualizado") != NULL);
+    char* frase[] = { "frase" };
+    notices_text[0] = '\0';
+    CHECK_EQ(pkg_sync_upgrade(&db, frase, 1, &opts), PKG_OK);   /* já na mais nova: aviso */
+    CHECK(strstr(notices_text, "'frase' ja esta na versao mais nova (1.0-1)") != NULL);
+    char* missing[] = { "orfao" };
+    CHECK_EQ(pkg_sync_upgrade(&db, missing, 1, &opts), PKG_ENOENT);
+    CHECK(detail_has("'orfao' nao esta instalado"));
+
+    /* preso quer libfoo<2.1: só voltando de versão. Nunca é automático. */
+    char plan[256];
+    CHECK_EQ(plan_for("preso", plan, sizeof(plan)), PKG_EDEPEND);
+    CHECK(detail_has("'preso' precisa de 'libfoo<2.1'; o instalado e libfoo 2.1-1"));
+}
+
+/* Instalar um pacote que só a versão nova de um instalado satisfaz. */
+TEST(install_that_upgrades_a_dependency)
+{
+    fresh_root();
+    repos_named("base", "repo", NULL, NULL);
+    CHECK_EQ(pkg_update(&db, &opts), PKG_OK);
+    CHECK_EQ(pkg_sync_install(&db, "libfoo", &opts), PKG_OK);   /* 2.0 */
+    repos_named("novo", "novo", "base", "repo");
+    CHECK_EQ(pkg_update(&db, &opts), PKG_OK);
+
+    char plan[256];
+    CHECK_EQ(plan_for("pede-novo", plan, sizeof(plan)), PKG_OK);
+    CHECK_STR(plan, "^libfoo=2.1-1 pede-novo=1.0-1");
+    notices_text[0] = '\0';
+    CHECK_EQ(pkg_sync_install(&db, "pede-novo", &opts), PKG_OK);
+    CHECK(strstr(notices_text, "plano: libfoo 2.0-1 -> 2.1-1, pede-novo 1.0-1") != NULL);
+    CHECK(version_is("libfoo", "2.1-1") && version_is("pede-novo", "1.0-1"));
+}
+
+/* Uma atualização que deixaria um instalado sem o que ele precisa é
+ * recusada inteira, antes de baixar qualquer coisa. */
+TEST(upgrade_refused_when_it_breaks)
+{
+    fresh_root();
+    repos_named("base", "repo", NULL, NULL);
+    CHECK_EQ(pkg_update(&db, &opts), PKG_OK);
+    CHECK_EQ(pkg_sync_install(&db, "preso", &opts), PKG_OK);   /* libfoo 2.0, preso */
+    CHECK_EQ(pkg_sync_install(&db, "frase", &opts), PKG_OK);
+    repos_named("novo", "novo", "base", "repo");
+    CHECK_EQ(pkg_update(&db, &opts), PKG_OK);
+
+    CHECK_EQ(pkg_sync_upgrade(&db, NULL, 0, &opts), PKG_EDEPEND);
+    CHECK(detail_has("o plano quebraria 'preso', que precisa de 'libfoo<2.1'"));
+    CHECK(version_is("libfoo", "2.0-1") && version_is("frase-dados", "1.0-1"));   /* nada mudou */
+    CHECK(!exists("VAR/CACHE/PKG/libfoo-2.1-1.pkg"));
+    CHECK_EQ(plan_for("pede-novo", (char[256]){ 0 }, 256), PKG_EDEPEND);       /* idem ao instalar */
+
+    char* only[] = { "frase-dados" };   /* o que não quebra ninguém passa */
+    CHECK_EQ(pkg_sync_upgrade(&db, only, 1, &opts), PKG_OK);
+    CHECK(version_is("frase-dados", "1.1-1") && version_is("libfoo", "2.0-1"));
 }
 
 int main(void)
@@ -401,6 +516,9 @@ int main(void)
     RUN(conflicts_refused_before_anything);
     RUN(corrupted_repository);
     RUN(stops_midway_and_says_so);
+    RUN(upgrade_from_repositories);
+    RUN(install_that_upgrades_a_dependency);
+    RUN(upgrade_refused_when_it_breaks);
 
     if (pkg_fs_remove_tree(dir) != PKG_OK)
     {

@@ -13,6 +13,11 @@
 #define JOURNAL_NEW     ".novo-"
 #define JOURNAL_INSTALL "instalar-"
 #define JOURNAL_REMOVE  "remover-"
+#define JOURNAL_UPGRADE "atualizar-"
+
+/* No diário de uma atualização, o registro da versão que sai. */
+#define OLD_PKGINFO "ANTIGO-PKGINFO"
+#define OLD_FILES   "ANTIGO-FILES"
 
 struct tx
 {
@@ -143,13 +148,18 @@ static int check_parents(const char* root, const char* relative)
  * para o lugar precisa ser descoberto AQUI, antes do ponto de confirmação:
  * depois dele não há mais como desistir.
  */
-static int check_files(struct tx* tx, const struct pkg_filelist* files, const struct pkg_installed* set)
+static int check_files(struct tx* tx, const struct pkg_filelist* files, const struct pkg_installed* set,
+                       int replace)
 {
     for (int i = 0; i < files->count; i++)
     {
         const struct pkg_file_entry* e = &files->items[i];
         for (int p = 0; p < set->count; p++)
         {
+            if (p == replace)
+            {
+                continue;   /* a versão que vai sair: os arquivos dela são trocados */
+            }
             const struct pkg_filelist* other = &set->items[p].files;
             int index = pkg_filelist_find(other, e->path);
             /* diretório listado por vários pacotes é normal (BIN/) */
@@ -175,6 +185,18 @@ static int check_files(struct tx* tx, const struct pkg_filelist* files, const st
         {
             continue;
         }
+        int ours = replace >= 0 ? pkg_filelist_find(&set->items[replace].files, e->path) : -1;
+        if (ours >= 0)
+        {
+            /* Já é da versão instalada: será trocado. Só não dá para um
+             * arquivo virar diretório (ou o contrário) numa atualização. */
+            if (set->items[replace].files.items[ours].is_dir != e->is_dir || st.is_dir != e->is_dir)
+            {
+                return pkg_fail(PKG_ECONFLICT, "'%s' muda entre arquivo e diretorio nesta versao "
+                                "(remova e instale de novo)", e->path);
+            }
+            continue;
+        }
         if (e->is_dir != st.is_dir)
         {
             return pkg_fail(PKG_ECONFLICT, "'%s' ja existe e %s um diretorio", e->path,
@@ -192,7 +214,13 @@ static int check_files(struct tx* tx, const struct pkg_filelist* files, const st
     return PKG_OK;
 }
 
-static int check_install(struct tx* tx, const struct pkg_package* pkg, const struct pkg_installed* set)
+/*
+ * O que vale para instalar (replace = -1) e para atualizar (replace = índice
+ * da versão instalada, que sai): compatibilidade, dependências, conflitos
+ * declarados, quem depende da versão que sai, e conflitos de arquivo.
+ */
+static int check_package(struct tx* tx, const struct pkg_package* pkg, const struct pkg_installed* set,
+                         int replace)
 {
     const struct pkg_manifest* m = &pkg->manifest;
     const struct pkg_options* o = tx->opts;
@@ -208,18 +236,13 @@ static int check_install(struct tx* tx, const struct pkg_package* pkg, const str
                         m->abi, o->abi);
     }
 
-    int index = pkg_installed_find(set, m->name);
-    if (index >= 0)
-    {
-        return pkg_fail(PKG_EEXIST, "'%s' ja esta instalado (versao %s)", m->name,
-                        set->items[index].m.version);
-    }
-
+    int index;
     char missing[192] = "";
     for (int i = 0; i < m->depends.count; i++)
     {
         struct pkg_dep dep;
-        if (pkg_dep_parse(m->depends.items[i], &dep) == PKG_OK && pkg_installed_provider(set, &dep, -1) < 0)
+        if (pkg_dep_parse(m->depends.items[i], &dep) == PKG_OK &&
+            pkg_installed_provider(set, &dep, replace) < 0)
         {
             append(missing, sizeof(missing), m->depends.items[i]);
         }
@@ -233,7 +256,7 @@ static int check_install(struct tx* tx, const struct pkg_package* pkg, const str
     {
         struct pkg_dep conflict;
         if (pkg_dep_parse(m->conflicts.items[i], &conflict) == PKG_OK &&
-            (index = pkg_installed_provider(set, &conflict, -1)) >= 0)
+            (index = pkg_installed_provider(set, &conflict, replace)) >= 0)
         {
             return pkg_fail(PKG_ECONFLICT, "'%s' conflita com '%s', que esta instalado", m->name,
                             set->items[index].m.name);
@@ -242,7 +265,7 @@ static int check_install(struct tx* tx, const struct pkg_package* pkg, const str
     for (int p = 0; p < set->count; p++)
     {
         const struct pkg_manifest* other = &set->items[p].m;
-        for (int i = 0; i < other->conflicts.count; i++)
+        for (int i = 0; p != replace && i < other->conflicts.count; i++)
         {
             struct pkg_dep conflict;
             if (pkg_dep_parse(other->conflicts.items[i], &conflict) == PKG_OK && pkg_satisfies(m, &conflict))
@@ -253,7 +276,76 @@ static int check_install(struct tx* tx, const struct pkg_package* pkg, const str
         }
     }
 
-    return check_files(tx, &pkg->files, set);
+    /* Atualizando: quem dependia da versão que sai continua satisfeito? */
+    if (replace >= 0)
+    {
+        const struct pkg_manifest* old = &set->items[replace].m;
+        char broken[192] = "";
+        for (int p = 0; p < set->count; p++)
+        {
+            const struct pkg_manifest* other = &set->items[p].m;
+            for (int d = 0; p != replace && d < other->depends.count; d++)
+            {
+                struct pkg_dep dep;
+                if (pkg_dep_parse(other->depends.items[d], &dep) == PKG_OK && pkg_satisfies(old, &dep) &&
+                    !pkg_satisfies(m, &dep) && pkg_installed_provider(set, &dep, replace) < 0)
+                {
+                    char item[PKG_NAME_MAX * 2 + 16];
+                    snprintf(item, sizeof(item), "%s (precisa de %s)", other->name, other->depends.items[d]);
+                    append(broken, sizeof(broken), item);
+                    break;
+                }
+            }
+        }
+        if (broken[0])
+        {
+            if (!o->force)
+            {
+                return pkg_fail(PKG_EDEPEND, "'%s' %s quebraria: %s", m->name, m->version, broken);
+            }
+            notice(tx, "'%s' %s quebra: %s", m->name, m->version, broken);
+        }
+    }
+
+    return check_files(tx, &pkg->files, set, replace);
+}
+
+static int check_install(struct tx* tx, const struct pkg_package* pkg, const struct pkg_installed* set)
+{
+    const struct pkg_manifest* m = &pkg->manifest;
+    int index = pkg_installed_find(set, m->name);
+    if (index >= 0)
+    {
+        return pkg_fail(PKG_EEXIST, "'%s' ja esta instalado (versao %s); para trocar de versao, "
+                        "pkg upgrade", m->name, set->items[index].m.version);
+    }
+    return check_package(tx, pkg, set, -1);
+}
+
+static int check_upgrade(struct tx* tx, const struct pkg_package* pkg, const struct pkg_installed* set)
+{
+    const struct pkg_manifest* m = &pkg->manifest;
+    int index = pkg_installed_find(set, m->name);
+    if (index < 0)
+    {
+        return pkg_fail(PKG_ENOENT, "'%s' nao esta instalado (para instalar, pkg install)", m->name);
+    }
+    const char* installed_version = set->items[index].m.version;
+    int cmp = pkg_vercmp(m->version, installed_version);
+    if (cmp == 0 && !tx->opts->force)
+    {
+        return pkg_fail(PKG_EEXIST, "'%s' ja esta na versao %s", m->name, installed_version);
+    }
+    if (cmp < 0)
+    {
+        if (!tx->opts->force)
+        {
+            return pkg_fail(PKG_EINVAL, "'%s' %s e mais antigo que o instalado (%s); use --force para voltar",
+                            m->name, m->version, installed_version);
+        }
+        notice(tx, "voltando '%s' de %s para %s", m->name, installed_version, m->version);
+    }
+    return check_package(tx, pkg, set, index);
 }
 
 /* ---- Instalação: passos -------------------------------------------------- */
@@ -535,6 +627,214 @@ static int finish_remove(struct tx* tx, const char* journal)
     return res;
 }
 
+/* ---- Atualização ----------------------------------------------------------- */
+
+/*
+ * Uma configuração (`backup`) já no disco quando a versão nova chega. A
+ * regra é a do pacman:
+ *
+ *   o usuário não mexeu                  → troca pela nova, em silêncio
+ *   mexeu, e o pacote não mudou o arquivo → fica a do usuário
+ *   mexeu, e o pacote também mudou        → fica a do usuário; a nova vai
+ *                                           para ARQUIVO.pkgnew, com aviso
+ *
+ * @p handled diz se o arquivo já foi resolvido aqui (senão, troca normal).
+ */
+static int place_config(struct tx* tx, const struct pkg_file_entry* e, const char* staged,
+                        const char* target, const struct pkg_filelist* old_files, bool* handled)
+{
+    *handled = false;
+    struct pkg_os_stat st;
+    if (pkg_os_stat(target, &st) != PKG_OK || st.is_dir)
+    {
+        return PKG_OK;
+    }
+    char sha[PKG_SHA256_HEX];
+    uint32_t size;
+    int res = pkg_sha256_file(target, sha, &size);
+    if (res != PKG_OK)
+    {
+        return res;
+    }
+    int index = pkg_filelist_find(old_files, e->path);
+    const struct pkg_file_entry* old = index >= 0 ? &old_files->items[index] : NULL;
+    bool user_changed = !old || old->is_dir || size != old->size || strcmp(sha, old->sha256) != 0;
+    if (!user_changed)
+    {
+        return PKG_OK;
+    }
+
+    *handled = true;
+    bool same_as_user = size == e->size && strcmp(sha, e->sha256) == 0;
+    bool package_unchanged = old && !old->is_dir && e->size == old->size && strcmp(e->sha256, old->sha256) == 0;
+    if (same_as_user || package_unchanged)
+    {
+        return pkg_os_remove(staged);   /* a versão do usuário continua valendo */
+    }
+
+    char fresh[PKG_PATH_MAX];
+    int n = snprintf(fresh, sizeof(fresh), "%s.pkgnew", target);
+    if (n < 0 || (size_t)n >= sizeof(fresh))
+    {
+        return pkg_fail(PKG_EINVAL, "caminho longo demais: %s.pkgnew", target);
+    }
+    res = pkg_os_remove(fresh);   /* um .pkgnew de uma atualização anterior */
+    if (res == PKG_OK || res == PKG_ENOENT)
+    {
+        res = pkg_os_rename(staged, fresh);
+    }
+    if (res != PKG_OK)
+    {
+        return pkg_fail(res, "nao foi possivel gravar %s", fresh);
+    }
+    notice(tx, "%s foi modificado: a versao nova ficou em %s.pkgnew", e->path, e->path);
+    return PKG_OK;
+}
+
+/* Algum instalado, fora @p self, lista @p path? */
+static bool listed_by_others(const struct pkg_installed* set, const char* path, const char* self)
+{
+    for (int i = 0; i < set->count; i++)
+    {
+        if (strcmp(set->items[i].m.name, self) != 0 && pkg_filelist_find(&set->items[i].files, path) >= 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * Depois da confirmação, troca a versão: põe os arquivos novos, apaga os
+ * que só a antiga tinha, os diretórios que ficaram sem dono, e troca o
+ * registro no banco. Pode ser repetida depois de uma queda: um arquivo que
+ * já saiu do diário é pulado, um que já foi apagado também, e o banco é
+ * sempre "tira o que houver, registra o novo".
+ */
+static int finish_upgrade(struct tx* tx, const char* journal)
+{
+    const char* root = tx->db->root;
+    char path[PKG_PATH_MAX], target[PKG_PATH_MAX];
+    char* manifest_text = NULL;
+    size_t manifest_len = 0;
+    struct pkg_manifest m_new, m_old;
+    struct pkg_filelist files = { 0 }, old_files = { 0 };
+    struct pkg_installed set = { 0 };
+    memset(&m_new, 0, sizeof(m_new));
+    memset(&m_old, 0, sizeof(m_old));
+
+    int res = join(path, journal, "PKGINFO");
+    if (res == PKG_OK) res = pkg_fs_read_all(path, PKG_META_MAX, &manifest_text, &manifest_len);
+    if (res == PKG_OK) res = pkg_manifest_parse(manifest_text, manifest_len, &m_new);
+    if (res == PKG_OK) res = join(path, journal, "FILES");
+    if (res == PKG_OK) res = pkg_filelist_load(path, &files);
+    if (res == PKG_OK) res = join(path, journal, OLD_PKGINFO);
+    if (res == PKG_OK) res = pkg_manifest_load(path, &m_old);
+    if (res == PKG_OK) res = join(path, journal, OLD_FILES);
+    if (res == PKG_OK) res = pkg_filelist_load(path, &old_files);
+
+    /* 1. Os arquivos da versão nova. */
+    for (int i = 0; res == PKG_OK && i < files.count; i++)
+    {
+        const struct pkg_file_entry* e = &files.items[i];
+        if (e->is_dir)
+        {
+            res = pkg_fs_mkdirs(root, e->path);
+        }
+        else
+        {
+            char name[16];
+            struct pkg_os_stat st;
+            bool handled = false;
+            snprintf(name, sizeof(name), "%d", i);
+            res = join(path, journal, name);
+            if (res != PKG_OK || pkg_os_stat(path, &st) != PKG_OK)
+            {
+                continue;   /* já resolvido antes da queda */
+            }
+            res = pkg_fs_mkparents(root, e->path);
+            if (res == PKG_OK) res = join(target, root, e->path);
+            if (res == PKG_OK && is_backup(&m_new, e->path))
+            {
+                res = place_config(tx, e, path, target, &old_files, &handled);
+            }
+            if (res == PKG_OK && !handled)
+            {
+                if (pkg_os_stat(target, &st) == PKG_OK)
+                {
+                    res = st.is_dir ? pkg_fail(PKG_ECONFLICT, "'%s' virou um diretorio", e->path)
+                                    : pkg_os_remove(target);
+                }
+                if (res == PKG_OK) res = pkg_os_rename(path, target);
+            }
+            if (res != PKG_OK)
+            {
+                res = pkg_fail_wrap(res, "nao foi possivel instalar %s", e->path);
+            }
+        }
+        if (res == PKG_OK) res = step(tx);
+    }
+
+    /* 2. Os arquivos que só a versão antiga tinha (configuração mudada
+     *    pelo usuário vira .pkgsave, como numa remoção). */
+    int max_depth = 0;
+    for (int i = 0; res == PKG_OK && i < old_files.count; i++)
+    {
+        const struct pkg_file_entry* e = &old_files.items[i];
+        if (pkg_filelist_find(&files, e->path) >= 0)
+        {
+            continue;
+        }
+        if (e->is_dir)
+        {
+            max_depth = depth(e->path) > max_depth ? depth(e->path) : max_depth;
+            continue;
+        }
+        res = remove_file(tx, &m_old, e);
+        if (res == PKG_OK) res = step(tx);
+    }
+
+    /* 3. Os diretórios que só a versão antiga listava, dos mais fundos. */
+    if (res == PKG_OK) res = pkg_installed_load(tx->db, &set);
+    for (int level = max_depth; res == PKG_OK && level >= 0; level--)
+    {
+        for (int i = 0; res == PKG_OK && i < old_files.count; i++)
+        {
+            const struct pkg_file_entry* e = &old_files.items[i];
+            struct pkg_os_stat st;
+            if (!e->is_dir || depth(e->path) != level || pkg_filelist_find(&files, e->path) >= 0 ||
+                listed_by_others(&set, e->path, m_new.name) || join(path, root, e->path) != PKG_OK ||
+                pkg_os_stat(path, &st) != PKG_OK)
+            {
+                continue;
+            }
+            pkg_os_remove(path);   /* não vazio (arquivo do usuário): fica */
+            res = step(tx);
+        }
+    }
+
+    /* 4. O banco: tira o registro que houver e grava o novo. */
+    if (res == PKG_OK)
+    {
+        res = pkg_db_remove(tx->db, m_new.name);
+        if (res == PKG_ENOENT)
+        {
+            res = PKG_OK;   /* já tirado antes da queda */
+        }
+    }
+    if (res == PKG_OK) res = pkg_db_add(tx->db, manifest_text, manifest_len, &files);
+    if (res == PKG_OK) res = step(tx);
+    if (res == PKG_OK) res = pkg_fs_remove_tree(journal);
+
+    pkg_installed_free(&set);
+    pkg_filelist_free(&files);
+    pkg_filelist_free(&old_files);
+    pkg_manifest_free(&m_new);
+    pkg_manifest_free(&m_old);
+    free(manifest_text);
+    return res;
+}
+
 /* ---- Recuperação --------------------------------------------------------- */
 
 static int collect_dir_visit(const char* name, bool is_dir, void* ctx)
@@ -568,8 +868,13 @@ static int recover(struct tx* tx)
         }
         if (starts_with(entry, JOURNAL_NEW))
         {
-            notice(tx, "descartando a instalacao incompleta de '%s'", entry + strlen(JOURNAL_NEW));
+            notice(tx, "descartando a operacao incompleta de '%s'", entry + strlen(JOURNAL_NEW));
             res = pkg_fs_remove_tree(path);
+        }
+        else if (starts_with(entry, JOURNAL_UPGRADE))
+        {
+            notice(tx, "concluindo a atualizacao interrompida de '%s'", entry + strlen(JOURNAL_UPGRADE));
+            res = finish_upgrade(tx, path);
         }
         else if (starts_with(entry, JOURNAL_INSTALL))
         {
@@ -610,8 +915,38 @@ static int ensure_stage(struct tx* tx)
     return res == PKG_OK || res == PKG_EEXIST ? PKG_OK : pkg_fail(res, "nao foi possivel criar %s", tx->stage);
 }
 
-int pkg_install(struct pkg_db* db, const char* package_path, const struct pkg_options* opts)
+/* Copia um arquivo pequeno (o registro do banco) para o diário. */
+static int copy_small(const char* from, const char* to)
 {
+    char* text;
+    size_t len;
+    int res = pkg_fs_read_all(from, PKG_META_MAX, &text, &len);
+    if (res == PKG_OK)
+    {
+        res = pkg_fs_write_all(to, text, len);
+        free(text);
+    }
+    return res;
+}
+
+/* O registro atual de @p name vai junto no diário da atualização. */
+static int stage_old_registry(struct tx* tx, const char* name, const char* staging)
+{
+    char dir[PKG_PATH_MAX], from[PKG_PATH_MAX], to[PKG_PATH_MAX];
+    int res = join(dir, tx->db->local, name);
+    if (res == PKG_OK) res = join(from, dir, "PKGINFO");
+    if (res == PKG_OK) res = join(to, staging, OLD_PKGINFO);
+    if (res == PKG_OK) res = copy_small(from, to);
+    if (res == PKG_OK) res = join(from, dir, "FILES");
+    if (res == PKG_OK) res = join(to, staging, OLD_FILES);
+    if (res == PKG_OK) res = copy_small(from, to);
+    return res;
+}
+
+/* Instalar e atualizar: conferir, preparar, confirmar, terminar. */
+static int transact(struct pkg_db* db, const char* package_path, const struct pkg_options* opts, bool upgrade)
+{
+    const char* what = upgrade ? "atualizacao" : "instalacao";
     struct tx tx;
     int res = tx_init(&tx, db, opts);
     if (res == PKG_OK) res = recover(&tx);
@@ -630,16 +965,17 @@ int pkg_install(struct pkg_db* db, const char* package_path, const struct pkg_op
     res = pkg_installed_load(db, &set);
     if (res == PKG_OK)
     {
-        res = check_install(&tx, &pkg, &set);
+        res = upgrade ? check_upgrade(&tx, &pkg, &set) : check_install(&tx, &pkg, &set);
         pkg_installed_free(&set);
     }
 
     char name[PKG_NAME_MAX + 1], staging[PKG_PATH_MAX] = "", journal[PKG_PATH_MAX];
     snprintf(name, sizeof(name), "%s", pkg.manifest.name);
-    if (res == PKG_OK) res = journal_path(&tx, JOURNAL_INSTALL, name, journal);
+    if (res == PKG_OK) res = journal_path(&tx, upgrade ? JOURNAL_UPGRADE : JOURNAL_INSTALL, name, journal);
     if (res == PKG_OK) res = journal_path(&tx, JOURNAL_NEW, name, staging);
     if (res == PKG_OK) res = ensure_stage(&tx);
     if (res == PKG_OK) res = stage_package(&tx, &pkg, staging);
+    if (res == PKG_OK && upgrade) res = stage_old_registry(&tx, name, staging);
     pkg_package_close(&pkg);
     if (res != PKG_OK)
     {
@@ -657,15 +993,25 @@ int pkg_install(struct pkg_db* db, const char* package_path, const struct pkg_op
     if (res != PKG_OK)
     {
         pkg_fs_remove_tree(staging);
-        return pkg_fail(res, "nao foi possivel confirmar a instalacao de '%s'", name);
+        return pkg_fail(res, "nao foi possivel confirmar a %s de '%s'", what, name);
     }
     res = step(&tx);
-    if (res == PKG_OK) res = finish_install(&tx, journal);
+    if (res == PKG_OK) res = upgrade ? finish_upgrade(&tx, journal) : finish_install(&tx, journal);
     if (res != PKG_OK && !tx.interrupted)
     {
-        return pkg_fail_wrap(res, "instalacao de '%s' incompleta (o pkg termina na proxima execucao)", name);
+        return pkg_fail_wrap(res, "%s de '%s' incompleta (o pkg termina na proxima execucao)", what, name);
     }
     return res;
+}
+
+int pkg_install(struct pkg_db* db, const char* package_path, const struct pkg_options* opts)
+{
+    return transact(db, package_path, opts, false);
+}
+
+int pkg_upgrade(struct pkg_db* db, const char* package_path, const struct pkg_options* opts)
+{
+    return transact(db, package_path, opts, true);
 }
 
 int pkg_remove(struct pkg_db* db, const char* name, const struct pkg_options* opts)

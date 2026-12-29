@@ -15,6 +15,9 @@
  *               SHA-256 bate com o índice; senão baixa, confere e guarda;
  *            3. instala (transaction.h), um de cada vez, na ordem do plano.
  *
+ *   upgrade  o mesmo, com atualizações no plano (pkg_upgrade em vez de
+ *            pkg_install para cada pacote que já está instalado).
+ *
  * Cada pacote é uma transação: se o terceiro de três falhar, os dois
  * primeiros ficam instalados (as dependências deles estão satisfeitas).
  */
@@ -27,5 +30,13 @@ int pkg_update(struct pkg_db* db, const struct pkg_options* opts);
 
 /** Instala @p name e o que faltar das dependências dele, dos repositórios. */
 int pkg_sync_install(struct pkg_db* db, const char* name, const struct pkg_options* opts);
+
+/**
+ * Atualiza os instalados @p names (todos, com @p count = 0) para a versão
+ * do primeiro repositório que os tem, se for mais nova. Dependências novas
+ * entram no plano; o plano inteiro é conferido (pkg_plan_check) antes de
+ * baixar qualquer coisa. "Já na mais nova" é aviso, não erro.
+ */
+int pkg_sync_upgrade(struct pkg_db* db, char** names, int count, const struct pkg_options* opts);
 
 #endif
