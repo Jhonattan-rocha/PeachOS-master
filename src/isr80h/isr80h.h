@@ -30,6 +30,11 @@ int isr80h_handle_command(int command, struct interrupt_frame* frame);
  */
 void isr80h_block_and_restart(struct task* task, int wait_reason) __attribute__((noreturn));
 
+/** Como isr80h_block_and_restart, mas o timer também acorda a tarefa em
+ *  @p deadline_tick (a syscall, reexecutada, vê que o prazo venceu). */
+void isr80h_block_and_restart_until(struct task* task, int wait_reason, uint32_t deadline_tick)
+    __attribute__((noreturn));
+
 /** Lê um caminho do usuário e o torna absoluto em relação ao cwd. */
 int isr80h_user_path(struct task* task, uint32_t user_ptr, char* out);
 
@@ -86,5 +91,18 @@ int isr80h_command_unlink(struct task* task);
 int isr80h_command_rename(struct task* task);
 int isr80h_command_chdir(struct task* task);
 int isr80h_command_getcwd(struct task* task);
+
+int isr80h_command_socket(struct task* task);
+int isr80h_command_bind(struct task* task);
+int isr80h_command_connect(struct task* task);
+int isr80h_command_sendto(struct task* task);
+int isr80h_command_recvfrom(struct task* task);
+int isr80h_command_setsockopt(struct task* task);
+int isr80h_command_getsockname(struct task* task);
+int isr80h_command_netinfo(struct task* task);
+
+/* read/write num socket (o fd foi aberto por SYS_SOCKET) */
+int isr80h_socket_read(struct task* task, int socket, uint32_t buf_ptr, uint32_t size);
+int isr80h_socket_write(struct task* task, int socket, uint32_t buf_ptr, uint32_t size);
 
 #endif

@@ -15,6 +15,10 @@
  *
  * Endereços IPv4 ficam em ORDEM DE REDE (os bytes como aparecem no
  * pacote) num uint32_t: ip_addr(10, 0, 2, 15) monta um.
+ *
+ * Loopback: o que vai para 127.0.0.0/8 ou para o nosso próprio IP não sai
+ * pela placa. O pacote volta para a entrada da pilha (funciona até sem
+ * placa, como a interface "lo" do Linux).
  */
 
 #include <stdbool.h>
@@ -33,6 +37,10 @@
 #define IP_PROTO_UDP   17
 
 #define IP_BROADCAST   0xFFFFFFFFu
+#define IP_LOOPBACK    0x0100007Fu             /* 127.0.0.1 em ordem de rede */
+
+/* Maior carga UDP que cabe num quadro (sem fragmentar). */
+#define UDP_PAYLOAD_MAX (ETH_MTU - 20 - 8)
 
 /* ---- Ordem de bytes ----------------------------------------------------- */
 /* A rede é big-endian; o x86, little-endian. */
@@ -152,18 +160,65 @@ struct net_device* net_device(void);
 /** Quando o DHCP terminar, avisa no console (se o boot desistiu de esperar). */
 void net_announce_when_configured(bool announce);
 
+struct net_stats
+{
+    uint32_t rx_packets;   /* quadros que a placa entregou */
+    uint32_t rx_bytes;
+    uint32_t tx_packets;   /* quadros entregues à placa    */
+    uint32_t tx_bytes;
+};
+
+const struct net_stats* net_stats(void);
+
+/* ---- Endereços ------------------------------------------------------------ */
+
+/** 127.0.0.0/8. */
+bool net_is_loopback(uint32_t ip);
+/** Um endereço desta máquina: loopback ou o IP que o DHCP deu. */
+bool net_is_local_address(uint32_t ip);
+/** 255.255.255.255 ou o broadcast da nossa rede. */
+bool net_is_broadcast(uint32_t ip);
+/** O endereço de origem de um pacote para @p dst (0.0.0.0 se ainda sem IP). */
+uint32_t net_source_address(uint32_t dst);
+
 /* ---- Envio --------------------------------------------------------------- */
 
-/** Monta o cabeçalho IPv4 e envia (resolvendo o MAC por ARP se preciso). */
+/**
+ * Monta o cabeçalho IPv4 e envia (resolvendo o MAC por ARP se preciso).
+ * @return 0 (enviado, ou na fila do ARP), -EMSGSIZE, -EINVARG (destino
+ *         0.0.0.0 ou multicast), -ENETUNREACH (sem placa ou sem endereço)
+ *         ou -EAGAIN (filas cheias)
+ */
 int net_send_ipv4(uint32_t dst, uint8_t proto, const void* payload, uint16_t len);
 
 int net_send_udp(uint16_t src_port, uint32_t dst, uint16_t dst_port, const void* data, uint16_t len);
+/** Como net_send_udp, com o IP de origem; 0 = o de net_source_address. */
+int net_send_udp_from(uint32_t src, uint16_t src_port, uint32_t dst, uint16_t dst_port, const void* data,
+                      uint16_t len);
 
-typedef void (*net_udp_handler)(uint32_t src_ip, uint16_t src_port, const uint8_t* data, uint16_t len);
+/** Entrega um quadro à placa, contando-o em net_stats. */
+int net_device_send(const void* frame, uint16_t len);
 
-/** Quem recebe os datagramas UDP que chegam na porta @p port. */
-int net_udp_bind(uint16_t port, net_udp_handler handler);
+/** Um datagrama UDP que chegou (portas na ordem do x86, endereços na de rede). */
+struct net_udp_datagram
+{
+    uint32_t src_ip;
+    uint32_t dst_ip;
+    uint16_t src_port;
+    uint16_t dst_port;
+    const uint8_t* data;
+    uint16_t len;
+};
+
+typedef void (*net_udp_handler)(void* context, const struct net_udp_datagram* datagram);
+
+/**
+ * Quem recebe os datagramas UDP que chegam na porta @p port.
+ * @return 0, -EADDRINUSE (a porta já tem dono) ou -ENOMEM (tabela cheia)
+ */
+int net_udp_bind(uint16_t port, net_udp_handler handler, void* context);
 void net_udp_unbind(uint16_t port);
+bool net_udp_port_in_use(uint16_t port);
 
 /* ---- Checksum da internet (RFC 1071) ------------------------------------- */
 

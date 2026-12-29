@@ -30,6 +30,17 @@ static const char* const messages[PEACHOS_ERRNO_MAX + 1] = {
     [ESRCH]        = "processo nao encontrado",
     [EPERM]        = "operacao nao permitida",
     [EXDEV]        = "origem e destino em discos diferentes",
+    [ENOTSOCK]        = "nao e um socket",
+    [EAFNOSUPPORT]    = "familia de enderecos nao suportada",
+    [EPROTONOSUPPORT] = "protocolo nao suportado",
+    [EADDRINUSE]      = "endereco em uso",
+    [EADDRNOTAVAIL]   = "endereco indisponivel",
+    [ENETUNREACH]     = "rede inacessivel",
+    [EAGAIN]          = "recurso indisponivel no momento, tente de novo",
+    [EDESTADDRREQ]    = "falta o endereco de destino",
+    [EMSGSIZE]        = "mensagem longa demais",
+    [EACCES]          = "permissao negada",
+    [ENOPROTOOPT]     = "opcao nao suportada",
 };
 
 const char* peachos_strerror(int error)

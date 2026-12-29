@@ -1,9 +1,8 @@
 /*
  * A pilha de rede (src/net: net.c, arp.c, dhcp.c) sobre uma placa de
- * mentira: os quadros enviados ficam guardados para conferir byte a byte, e
- * as respostas (do servidor DHCP, de um ARP, de um ping) são montadas aqui.
- * O checksum dos quadros montados e conferidos usa uma implementação
- * independente (ref_sum), não a da pilha.
+ * mentira (net_fixtures.h): os quadros enviados ficam guardados para
+ * conferir byte a byte, e as respostas (do servidor DHCP, de um ARP, de um
+ * ping) são montadas à mão.
  */
 
 #include "tests/unit/test.h"
@@ -12,203 +11,7 @@
 #include "status.h"
 #include <string.h>
 
-#define MAX_SENT 32
-
-static uint8_t sent[MAX_SENT][ETH_FRAME_MAX];
-static uint16_t sent_len[MAX_SENT];
-static int sent_count;
-
-static int fake_send(struct net_device* dev, const void* frame, uint16_t len)
-{
-    memcpy(sent[sent_count % MAX_SENT], frame, len);
-    sent_len[sent_count % MAX_SENT] = len;
-    sent_count++;
-    return 0;
-}
-
-static struct net_device dev = {
-    .name = "falsa",
-    .mac = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 },
-    .send = fake_send,
-};
-
-static const uint8_t server_mac[6] = { 0x52, 0x55, 0x0A, 0x00, 0x02, 0x02 };
-static const uint8_t broadcast_mac[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-#define OUR_IP    ip_addr(10, 0, 2, 15)
-#define SERVER_IP ip_addr(10, 0, 2, 2)
-
-/* ---- referência independente ---------------------------------------------- */
-
-static uint16_t ref_sum(const uint8_t* p, size_t n, uint32_t s)
-{
-    for (size_t i = 0; i + 1 < n; i += 2)
-    {
-        s += (uint32_t)p[i] << 8 | p[i + 1];
-    }
-    if (n & 1)
-    {
-        s += (uint32_t)p[n - 1] << 8;
-    }
-    while (s >> 16)
-    {
-        s = (s & 0xFFFF) + (s >> 16);
-    }
-    return (uint16_t)s;
-}
-
-/* Checksum pronto para gravar (bytes em ordem de rede). */
-static void put_sum(uint8_t* field, const uint8_t* data, size_t n, uint32_t start)
-{
-    uint16_t c = (uint16_t)~ref_sum(data, n, start);
-    field[0] = (uint8_t)(c >> 8);
-    field[1] = (uint8_t)c;
-}
-
-static uint32_t pseudo_sum(const uint8_t* ip, uint16_t udp_len)
-{
-    uint8_t pseudo[12];
-    memcpy(pseudo, ip + 12, 8);   /* origem e destino */
-    pseudo[8] = 0;
-    pseudo[9] = IP_PROTO_UDP;
-    pseudo[10] = (uint8_t)(udp_len >> 8);
-    pseudo[11] = (uint8_t)udp_len;
-    return ref_sum(pseudo, 12, 0);
-}
-
-static bool ip_checksum_ok(const uint8_t* frame)
-{
-    return ref_sum(frame + 14, 20, 0) == 0xFFFF;
-}
-
-static bool udp_checksum_ok(const uint8_t* frame)
-{
-    const uint8_t* ip = frame + 14;
-    const uint8_t* udp = ip + 20;
-    uint16_t len = (uint16_t)(udp[4] << 8 | udp[5]);
-    return ref_sum(udp, len, pseudo_sum(ip, len)) == 0xFFFF;
-}
-
-/* ---- montar quadros que "chegam" ------------------------------------------- */
-
-static uint16_t build_ipv4(uint8_t* frame, const uint8_t dst_mac[6], const uint8_t src_mac[6], uint32_t src,
-                           uint32_t dst, uint8_t proto, const uint8_t* payload, uint16_t len)
-{
-    memset(frame, 0, 14 + 20);
-    memcpy(frame, dst_mac, 6);
-    memcpy(frame + 6, src_mac, 6);
-    frame[12] = 0x08;
-    frame[13] = 0x00;
-    uint8_t* ip = frame + 14;
-    ip[0] = 0x45;
-    uint16_t total = (uint16_t)(20 + len);
-    ip[2] = (uint8_t)(total >> 8);
-    ip[3] = (uint8_t)total;
-    ip[8] = 64;
-    ip[9] = proto;
-    memcpy(ip + 12, &src, 4);
-    memcpy(ip + 16, &dst, 4);
-    put_sum(ip + 10, ip, 20, 0);
-    memcpy(ip + 20, payload, len);
-    return (uint16_t)(14 + total);
-}
-
-static uint16_t build_udp(uint8_t* frame, const uint8_t dst_mac[6], uint32_t src, uint32_t dst, uint16_t sport,
-                          uint16_t dport, const uint8_t* data, uint16_t len)
-{
-    uint8_t udp[ETH_MTU];
-    uint16_t udp_len = (uint16_t)(8 + len);
-    memset(udp, 0, 8);
-    udp[0] = (uint8_t)(sport >> 8);
-    udp[1] = (uint8_t)sport;
-    udp[2] = (uint8_t)(dport >> 8);
-    udp[3] = (uint8_t)dport;
-    udp[4] = (uint8_t)(udp_len >> 8);
-    udp[5] = (uint8_t)udp_len;
-    memcpy(udp + 8, data, len);
-    uint16_t n = build_ipv4(frame, dst_mac, server_mac, src, dst, IP_PROTO_UDP, udp, udp_len);
-    put_sum(frame + 14 + 20 + 6, frame + 14 + 20, udp_len, pseudo_sum(frame + 14, udp_len));
-    return n;
-}
-
-/* Uma resposta do servidor DHCP (OFFER, ACK ou NAK). */
-static uint16_t build_dhcp_reply(uint8_t* frame, uint32_t xid, uint8_t type, uint32_t yiaddr)
-{
-    uint8_t m[300];
-    memset(m, 0, sizeof(m));
-    m[0] = 2;   /* BOOTREPLY */
-    m[1] = 1;
-    m[2] = 6;
-    memcpy(m + 4, &xid, 4);
-    memcpy(m + 16, &yiaddr, 4);
-    memcpy(m + 28, dev.mac, 6);
-    m[236] = 0x63, m[237] = 0x82, m[238] = 0x53, m[239] = 0x63;
-    uint8_t* o = m + 240;
-    uint32_t mask = ip_addr(255, 255, 255, 0), router = SERVER_IP, dns = ip_addr(10, 0, 2, 3);
-    uint32_t lease = 86400;
-    uint8_t lease_be[4] = { (uint8_t)(lease >> 24), (uint8_t)(lease >> 16), (uint8_t)(lease >> 8), (uint8_t)lease };
-    *o++ = 53, *o++ = 1, *o++ = type;
-    *o++ = 54, *o++ = 4, memcpy(o, &router, 4), o += 4;
-    *o++ = 1, *o++ = 4, memcpy(o, &mask, 4), o += 4;
-    *o++ = 3, *o++ = 8, memcpy(o, &router, 4), memcpy(o + 4, &dns, 4), o += 8;   /* 2 roteadores */
-    *o++ = 6, *o++ = 4, memcpy(o, &dns, 4), o += 4;
-    *o++ = 51, *o++ = 4, memcpy(o, lease_be, 4), o += 4;
-    *o++ = 0;   /* PAD no meio */
-    *o++ = 255;
-    return build_udp(frame, broadcast_mac, SERVER_IP, IP_BROADCAST, 67, 68, m, sizeof(m));
-}
-
-/* ---- ler o que foi enviado ---------------------------------------------- */
-
-static const uint8_t* last_sent(void)
-{
-    return sent[(sent_count - 1) % MAX_SENT];
-}
-
-static uint32_t sent_xid(const uint8_t* frame)
-{
-    uint32_t xid;
-    memcpy(&xid, frame + 14 + 20 + 8 + 4, 4);
-    return xid;
-}
-
-/* Valor da opção DHCP @p code do quadro, ou NULL. */
-static const uint8_t* dhcp_option(const uint8_t* frame, uint8_t code)
-{
-    const uint8_t* o = frame + 14 + 20 + 8 + 240;
-    const uint8_t* end = frame + 14 + 20 + 8 + 548;
-    while (o < end && *o != 255)
-    {
-        if (*o == 0)
-        {
-            o++;
-            continue;
-        }
-        if (*o == code)
-        {
-            return o + 2;
-        }
-        o += 2 + o[1];
-    }
-    return NULL;
-}
-
-static void fresh(void)
-{
-    sent_count = 0;
-    dev.link_up = true;
-    net_init(&dev);
-}
-
-/* Faz o DHCP inteiro (DISCOVER, OFFER, REQUEST, ACK). */
-static void configure(void)
-{
-    uint8_t frame[ETH_FRAME_MAX];
-    fresh();
-    net_tick(0);
-    uint32_t xid = sent_xid(last_sent());
-    net_receive(frame, build_dhcp_reply(frame, xid, 2, OUR_IP));
-    net_receive(frame, build_dhcp_reply(frame, xid, 5, OUR_IP));
-}
+#include "tests/unit/net_fixtures.h"
 
 /* ---- testes --------------------------------------------------------------- */
 
@@ -471,11 +274,16 @@ TEST(answers_ping)
 
 static int udp_received;
 static char udp_data[64];
-static void on_udp(uint32_t src_ip, uint16_t src_port, const uint8_t* data, uint16_t len)
+static struct net_udp_datagram udp_last;
+static void* udp_context;
+static void on_udp(void* context, const struct net_udp_datagram* d)
 {
     udp_received++;
-    memcpy(udp_data, data, len < sizeof(udp_data) - 1 ? len : sizeof(udp_data) - 1);
-    udp_data[len < sizeof(udp_data) - 1 ? len : sizeof(udp_data) - 1] = '\0';
+    udp_last = *d;
+    udp_context = context;
+    uint16_t n = d->len < sizeof(udp_data) - 1 ? d->len : sizeof(udp_data) - 1;
+    memcpy(udp_data, d->data, n);
+    udp_data[n] = '\0';
 }
 
 /* Quadros que não são para nós, cortados ou corrompidos não passam. */
@@ -484,13 +292,20 @@ TEST(ignores_what_it_should)
     uint8_t frame[ETH_FRAME_MAX];
     configure();
     udp_received = 0;
-    CHECK_EQ(net_udp_bind(7000, on_udp), PEACHOS_ALL_OK);
-    CHECK_EQ(net_udp_bind(7000, on_udp), -EISTKN);
+    int context;
+    CHECK_EQ(net_udp_bind(7000, on_udp, &context), PEACHOS_ALL_OK);
+    CHECK_EQ(net_udp_bind(7000, on_udp, NULL), -EADDRINUSE);
+    CHECK_EQ(net_udp_bind(0, on_udp, NULL), -EINVARG);
+    CHECK(net_udp_port_in_use(7000) && !net_udp_port_in_use(7001));
 
     uint16_t n = build_udp(frame, dev.mac, SERVER_IP, OUR_IP, 9, 7000, (const uint8_t*)"ola", 3);
     net_receive(frame, n);
     CHECK_EQ(udp_received, 1);
     CHECK_STR(udp_data, "ola");
+    CHECK(udp_context == &context);
+    CHECK(udp_last.src_ip == SERVER_IP && udp_last.dst_ip == OUR_IP);
+    CHECK_EQ(udp_last.src_port, 9);
+    CHECK_EQ(udp_last.dst_port, 7000);
 
     const uint8_t other[6] = { 0x02, 1, 2, 3, 4, 5 };
     n = build_udp(frame, other, SERVER_IP, OUR_IP, 9, 7000, (const uint8_t*)"x", 1);
@@ -523,19 +338,102 @@ TEST(ignores_what_it_should)
     net_receive(frame, n);
     CHECK_EQ(udp_received, 2);
 
+    /* 127.x.x.x vindo do cabo é falsificado: só o loopback produz isso. */
+    n = build_udp(frame, dev.mac, ip_addr(127, 0, 0, 1), OUR_IP, 9, 7000, (const uint8_t*)"x", 1);
+    net_receive(frame, n);
+    n = build_udp(frame, dev.mac, SERVER_IP, ip_addr(127, 0, 0, 1), 9, 7000, (const uint8_t*)"x", 1);
+    net_receive(frame, n);
+    CHECK_EQ(udp_received, 2);
+
     net_udp_unbind(7000);
     n = build_udp(frame, dev.mac, SERVER_IP, OUR_IP, 9, 7000, (const uint8_t*)"x", 1);
     net_receive(frame, n);
     CHECK_EQ(udp_received, 2);
 }
 
+/* 127.0.0.0/8 e o nosso IP não saem pela placa: voltam para a entrada. */
+TEST(loopback)
+{
+    configure();
+    int before = sent_count;
+    udp_received = 0;
+    CHECK_EQ(net_udp_bind(7000, on_udp, NULL), PEACHOS_ALL_OK);
+
+    CHECK_EQ(net_send_udp(5000, ip_addr(127, 0, 0, 1), 7000, "eu", 2), PEACHOS_ALL_OK);
+    CHECK_EQ(udp_received, 1);
+    CHECK_STR(udp_data, "eu");
+    CHECK(udp_last.src_ip == ip_addr(127, 0, 0, 1) && udp_last.dst_ip == ip_addr(127, 0, 0, 1));
+    CHECK_EQ(udp_last.src_port, 5000);
+
+    CHECK_EQ(net_send_udp(5000, ip_addr(127, 1, 2, 3), 7000, "x", 1), PEACHOS_ALL_OK);   /* todo o /8 */
+    CHECK(udp_last.dst_ip == ip_addr(127, 1, 2, 3));
+
+    CHECK_EQ(net_send_udp(5000, OUR_IP, 7000, "ip", 2), PEACHOS_ALL_OK);   /* o nosso IP */
+    CHECK_EQ(udp_received, 3);
+    CHECK(udp_last.src_ip == OUR_IP && udp_last.dst_ip == OUR_IP);
+
+    /* Origem explícita (um socket preso ao nosso IP falando com 127.0.0.1). */
+    CHECK_EQ(net_send_udp_from(OUR_IP, 5000, ip_addr(127, 0, 0, 1), 7000, "o", 1), PEACHOS_ALL_OK);
+    CHECK(udp_last.src_ip == OUR_IP);
+
+    /* Um ping para nós mesmos: a resposta também volta pelo loopback (e é
+     * ignorada, porque é uma resposta). Nada disso vai para o cabo. */
+    uint8_t icmp[12] = { 8, 0, 0, 0, 0, 1, 0, 1, 'p', 'i', 'n', 'g' };
+    put_sum(icmp + 2, icmp, sizeof(icmp), 0);
+    CHECK_EQ(net_send_ipv4(ip_addr(127, 0, 0, 1), IP_PROTO_ICMP, icmp, sizeof(icmp)), PEACHOS_ALL_OK);
+    CHECK_EQ(sent_count, before);
+    CHECK_EQ(net_stats()->tx_packets, (uint32_t)before);
+    net_udp_unbind(7000);
+}
+
+/* O loopback funciona até sem placa, como o "lo" do Linux. */
+TEST(loopback_without_device)
+{
+    net_init(NULL);
+    udp_received = 0;
+    CHECK_EQ(net_udp_bind(7000, on_udp, NULL), PEACHOS_ALL_OK);
+    CHECK_EQ(net_send_udp(5000, ip_addr(127, 0, 0, 1), 7000, "so", 2), PEACHOS_ALL_OK);
+    CHECK_EQ(udp_received, 1);
+    CHECK_EQ(net_send_udp(5000, SERVER_IP, 7000, "x", 1), -ENETUNREACH);
+    net_receive("qualquer coisa", 14);   /* sem placa, nada entra */
+    net_tick(1000);                      /* nem o DHCP começa */
+    CHECK_EQ(udp_received, 1);
+    CHECK_EQ(net_stats()->rx_packets, 0u);
+    net_udp_unbind(7000);
+}
+
+/* O que a placa recebeu e enviou (ifconfig). */
+TEST(stats)
+{
+    uint8_t frame[ETH_FRAME_MAX];
+    configure();   /* DISCOVER, OFFER, REQUEST, ACK */
+    CHECK_EQ(net_stats()->tx_packets, 2u);
+    CHECK_EQ(net_stats()->rx_packets, 2u);
+    uint32_t rx_bytes = net_stats()->rx_bytes;
+    uint16_t n = build_udp(frame, dev.mac, SERVER_IP, OUR_IP, 9, 7000, (const uint8_t*)"x", 1);
+    net_receive(frame, n);   /* conta mesmo sem ninguém na porta */
+    CHECK_EQ(net_stats()->rx_packets, 3u);
+    CHECK_EQ(net_stats()->rx_bytes, rx_bytes + n);
+    CHECK_EQ(net_stats()->tx_bytes, (uint32_t)(sent_len[0] + sent_len[1]));
+}
+
 TEST(send_errors)
 {
     fresh();
-    CHECK_EQ(net_send_udp(1, SERVER_IP, 9, "x", 1), -EIO);           /* sem endereço, só broadcast */
+    CHECK_EQ(net_send_udp(1, SERVER_IP, 9, "x", 1), -ENETUNREACH);   /* sem endereço, só broadcast */
     static uint8_t big[ETH_MTU];
     configure();
-    CHECK_EQ(net_send_ipv4(SERVER_IP, IP_PROTO_UDP, big, ETH_MTU), -EINVARG);   /* não fragmenta */
+    CHECK_EQ(net_send_ipv4(SERVER_IP, IP_PROTO_UDP, big, ETH_MTU), -EMSGSIZE);   /* não fragmenta */
+    CHECK_EQ(net_send_udp(1, SERVER_IP, 9, big, UDP_PAYLOAD_MAX + 1), -EMSGSIZE);
+    CHECK_EQ(net_send_udp(1, 0, 9, "x", 1), -EINVARG);                          /* 0.0.0.0 */
+    CHECK_EQ(net_send_udp(1, ip_addr(224, 0, 0, 1), 9, "x", 1), -EINVARG);      /* multicast */
+
+    /* Quatro destinos sem resposta de ARP enchem a fila; o quinto espera. */
+    for (int i = 0; i < 4; i++)
+    {
+        CHECK_EQ(net_send_udp(1, ip_addr(10, 0, 2, (uint8_t)(100 + i)), 9, "x", 1), PEACHOS_ALL_OK);
+    }
+    CHECK_EQ(net_send_udp(1, ip_addr(10, 0, 2, 104), 9, "x", 1), -EAGAIN);
 }
 
 int main(void)
@@ -551,6 +449,9 @@ int main(void)
     RUN(arp_answers_for_us);
     RUN(answers_ping);
     RUN(ignores_what_it_should);
+    RUN(loopback);
+    RUN(loopback_without_device);
+    RUN(stats);
     RUN(send_errors);
     return test_summary("net");
 }

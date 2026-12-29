@@ -170,13 +170,23 @@ void task_block(struct task* task, enum task_wait reason, uint32_t resume_value)
 {
     task->state = TASK_BLOCKED;
     task->wait = reason;
+    task->timed = false;
     task->registers.eax = resume_value;
+}
+
+void task_block_until(struct task* task, enum task_wait reason, uint32_t resume_value,
+                      uint32_t deadline_tick)
+{
+    task_block(task, reason, resume_value);
+    task->timed = true;
+    task->wake_tick = deadline_tick;
 }
 
 void task_unblock(struct task* task)
 {
     task->state = TASK_READY;
     task->wait = WAIT_NONE;
+    task->timed = false;
 }
 
 void task_wake(struct task* task, uint32_t result)
@@ -190,7 +200,7 @@ void task_wake_sleepers(void)
     uint32_t now = pit_ticks();
     for (struct task* t = task_head; t; t = t->next)
     {
-        if (t->state == TASK_BLOCKED && t->wait == WAIT_SLEEP && (int32_t)(now - t->wake_tick) >= 0)
+        if (t->state == TASK_BLOCKED && t->timed && (int32_t)(now - t->wake_tick) >= 0)
         {
             task_unblock(t);
         }

@@ -1,6 +1,7 @@
 /*
  * Ethernet, IPv4, ICMP e UDP: receber (de baixo para cima) e enviar (de
- * cima para baixo). O ARP e o DHCP estão em arp.c e dhcp.c.
+ * cima para baixo). O ARP e o DHCP estão em arp.c e dhcp.c; os sockets,
+ * que usam o UDP daqui, em socket.c.
  */
 
 #include "net/net.h"
@@ -9,11 +10,13 @@
 #include "lib/string.h"
 #include "status.h"
 
-#define UDP_PORTS_MAX 8
-#define IP_TTL        64
+#define UDP_PORTS_MAX  32   /* os sockets (socket.c) e o DHCP */
+#define IP_TTL         64
+#define LOOPBACK_QUEUE 4
 
 static struct net_device* device;
 static struct net_config config;
+static struct net_stats stats;
 static uint32_t now;
 static bool announce;
 static uint16_t next_ip_id = 1;
@@ -22,7 +25,20 @@ static struct
 {
     uint16_t port;
     net_udp_handler handler;
+    void* context;
 } udp_ports[UDP_PORTS_MAX];
+
+/* Pacotes IPv4 para nós mesmos, esperando a vez de entrar (veja loopback_send). */
+static struct
+{
+    uint16_t len;
+    uint8_t packet[ETH_MTU];
+} loop_queue[LOOPBACK_QUEUE];
+static int loop_head;
+static int loop_count;
+static bool loop_running;
+
+static void ipv4_input(const uint8_t* data, uint16_t len, bool from_loopback);
 
 static const uint8_t broadcast_mac[ETH_ALEN] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
@@ -85,10 +101,21 @@ void net_init(struct net_device* dev)
 {
     device = dev;
     memset(&config, 0, sizeof(config));
+    memset(&stats, 0, sizeof(stats));
     memset(udp_ports, 0, sizeof(udp_ports));
+    loop_head = loop_count = 0;
+    loop_running = false;
     announce = false;
     arp_reset();
-    dhcp_reset();
+    if (dev)
+    {
+        dhcp_reset();
+    }
+}
+
+const struct net_stats* net_stats(void)
+{
+    return &stats;
 }
 
 struct net_device* net_device(void)
@@ -134,31 +161,102 @@ void net_tick(uint32_t now_ms)
     }
 }
 
-/* ---- Envio ------------------------------------------------------------------- */
+/* ---- Endereços ---------------------------------------------------------------- */
 
-static bool is_broadcast(uint32_t dst)
+bool net_is_loopback(uint32_t ip)
+{
+    return (ip & 0xFF) == 127;   /* o primeiro byte do endereço é o menos significativo */
+}
+
+bool net_is_local_address(uint32_t ip)
+{
+    return net_is_loopback(ip) || (config.configured && ip == config.ip);
+}
+
+bool net_is_broadcast(uint32_t dst)
 {
     return dst == IP_BROADCAST ||
            (config.configured && config.netmask && dst == (config.ip | ~config.netmask));
 }
 
-int net_send_ipv4(uint32_t dst, uint8_t proto, const void* payload, uint16_t len)
+static bool is_multicast(uint32_t ip)
 {
-    if (!device)
+    return (ip & 0xF0) == 0xE0;   /* 224.0.0.0/4 */
+}
+
+uint32_t net_source_address(uint32_t dst)
+{
+    if (net_is_loopback(dst))
     {
-        return -ENODEV;
+        return IP_LOOPBACK;
     }
+    return config.configured ? config.ip : 0;   /* 0.0.0.0 durante o DHCP */
+}
+
+/* ---- Envio ------------------------------------------------------------------- */
+
+int net_device_send(const void* frame, uint16_t len)
+{
+    int res = device->send(device, frame, len);
+    if (res == PEACHOS_ALL_OK)
+    {
+        stats.tx_packets++;
+        stats.tx_bytes += len;
+    }
+    return res;
+}
+
+/*
+ * Um pacote para nós mesmos entra na fila e é entregue à entrada do IPv4
+ * depois, não dentro desta chamada: quem recebe pode responder (um ping para
+ * 127.0.0.1 gera a resposta), e essa resposta só entra na fila. Assim a
+ * recursão nunca passa de um nível, e o pacote que está sendo entregue não
+ * é sobrescrito: ele só sai da fila depois de entregue.
+ */
+static int loopback_send(const uint8_t* packet, uint16_t len)
+{
+    if (loop_count == LOOPBACK_QUEUE)
+    {
+        return -EAGAIN;
+    }
+    int slot = (loop_head + loop_count) % LOOPBACK_QUEUE;
+    memcpy(loop_queue[slot].packet, packet, len);
+    loop_queue[slot].len = len;
+    loop_count++;
+    if (loop_running)
+    {
+        return PEACHOS_ALL_OK;   /* quem está entregando entrega este também */
+    }
+    loop_running = true;
+    while (loop_count)
+    {
+        ipv4_input(loop_queue[loop_head].packet, loop_queue[loop_head].len, true);
+        loop_head = (loop_head + 1) % LOOPBACK_QUEUE;
+        loop_count--;
+    }
+    loop_running = false;
+    return PEACHOS_ALL_OK;
+}
+
+static int ipv4_send(uint32_t src, uint32_t dst, uint8_t proto, const void* payload, uint16_t len)
+{
     if (len > ETH_MTU - sizeof(struct ipv4_header))
     {
-        return -EINVARG;   /* sem fragmentação: quem envia cabe num quadro */
+        return -EMSGSIZE;   /* sem fragmentação: quem envia cabe num quadro */
+    }
+    if (dst == 0 || is_multicast(dst))
+    {
+        return -EINVARG;
+    }
+    bool loop = net_is_local_address(dst);
+    if (!loop && !device)
+    {
+        return -ENETUNREACH;   /* sem placa, só o loopback */
     }
 
     static uint8_t frame[ETH_FRAME_MAX];
     struct eth_header* eth = (struct eth_header*)frame;
     struct ipv4_header* ip = (struct ipv4_header*)(frame + ETH_HEADER);
-    memcpy(eth->src, device->mac, ETH_ALEN);
-    eth->type = net_htons(ETH_TYPE_IPV4);
-
     ip->ver_ihl = 0x45;
     ip->tos = 0;
     ip->total_len = net_htons((uint16_t)(sizeof(*ip) + len));
@@ -167,20 +265,27 @@ int net_send_ipv4(uint32_t dst, uint8_t proto, const void* payload, uint16_t len
     ip->ttl = IP_TTL;
     ip->proto = proto;
     ip->checksum = 0;
-    ip->src = config.configured ? config.ip : 0;   /* 0.0.0.0 durante o DHCP */
+    ip->src = src;
     ip->dst = dst;
     ip->checksum = net_checksum(ip, sizeof(*ip));
     memcpy(frame + ETH_HEADER + sizeof(*ip), payload, len);
     uint16_t total = (uint16_t)(ETH_HEADER + sizeof(*ip) + len);
 
-    if (is_broadcast(dst))
+    if (loop)
+    {
+        return loopback_send((const uint8_t*)ip, (uint16_t)(total - ETH_HEADER));
+    }
+
+    memcpy(eth->src, device->mac, ETH_ALEN);
+    eth->type = net_htons(ETH_TYPE_IPV4);
+    if (net_is_broadcast(dst))
     {
         memcpy(eth->dst, broadcast_mac, ETH_ALEN);
-        return device->send(device, frame, total);
+        return net_device_send(frame, total);
     }
     if (!config.configured)
     {
-        return -EIO;   /* sem endereço não há rota, só broadcast */
+        return -ENETUNREACH;   /* sem endereço não há rota, só broadcast */
     }
 
     /* Na mesma rede, direto; fora dela, pelo gateway. */
@@ -188,17 +293,28 @@ int net_send_ipv4(uint32_t dst, uint8_t proto, const void* payload, uint16_t len
     uint32_t next_hop = local ? dst : config.gateway;
     if (arp_lookup(next_hop, eth->dst))
     {
-        return device->send(device, frame, total);
+        return net_device_send(frame, total);
     }
     return arp_queue(next_hop, frame, total, now);
 }
 
+int net_send_ipv4(uint32_t dst, uint8_t proto, const void* payload, uint16_t len)
+{
+    return ipv4_send(net_source_address(dst), dst, proto, payload, len);
+}
+
 int net_send_udp(uint16_t src_port, uint32_t dst, uint16_t dst_port, const void* data, uint16_t len)
 {
+    return net_send_udp_from(0, src_port, dst, dst_port, data, len);
+}
+
+int net_send_udp_from(uint32_t src, uint16_t src_port, uint32_t dst, uint16_t dst_port, const void* data,
+                      uint16_t len)
+{
     static uint8_t packet[ETH_MTU];
-    if (len > sizeof(packet) - sizeof(struct ipv4_header) - sizeof(struct udp_header))
+    if (len > UDP_PAYLOAD_MAX)
     {
-        return -EINVARG;
+        return -EMSGSIZE;
     }
     struct udp_header* udp = (struct udp_header*)packet;
     uint16_t udp_len = (uint16_t)(sizeof(*udp) + len);
@@ -209,7 +325,10 @@ int net_send_udp(uint16_t src_port, uint32_t dst, uint16_t dst_port, const void*
     memcpy(packet + sizeof(*udp), data, len);
 
     /* O checksum do UDP cobre um "pseudo-cabeçalho" com os endereços IP. */
-    uint32_t src = config.configured ? config.ip : 0;
+    if (!src)
+    {
+        src = net_source_address(dst);
+    }
     uint8_t pseudo[12];
     memcpy(pseudo, &src, 4);
     memcpy(pseudo + 4, &dst, 4);
@@ -219,17 +338,30 @@ int net_send_udp(uint16_t src_port, uint32_t dst, uint16_t dst_port, const void*
     memcpy(pseudo + 10, &be_len, 2);
     uint16_t sum = net_checksum_finish(net_checksum_add(net_checksum_add(0, pseudo, 12), packet, udp_len));
     udp->checksum = sum ? sum : 0xFFFF;   /* 0 significaria "sem checksum" */
-    return net_send_ipv4(dst, IP_PROTO_UDP, packet, udp_len);
+    return ipv4_send(src, dst, IP_PROTO_UDP, packet, udp_len);
 }
 
-int net_udp_bind(uint16_t port, net_udp_handler handler)
+bool net_udp_port_in_use(uint16_t port)
 {
     for (int i = 0; i < UDP_PORTS_MAX; i++)
     {
         if (udp_ports[i].port == port)
         {
-            return -EISTKN;
+            return true;
         }
+    }
+    return false;
+}
+
+int net_udp_bind(uint16_t port, net_udp_handler handler, void* context)
+{
+    if (port == 0 || !handler)
+    {
+        return -EINVARG;
+    }
+    if (net_udp_port_in_use(port))
+    {
+        return -EADDRINUSE;
     }
     for (int i = 0; i < UDP_PORTS_MAX; i++)
     {
@@ -237,6 +369,7 @@ int net_udp_bind(uint16_t port, net_udp_handler handler)
         {
             udp_ports[i].port = port;
             udp_ports[i].handler = handler;
+            udp_ports[i].context = context;
             return PEACHOS_ALL_OK;
         }
     }
@@ -251,6 +384,7 @@ void net_udp_unbind(uint16_t port)
         {
             udp_ports[i].port = 0;
             udp_ports[i].handler = NULL;
+            udp_ports[i].context = NULL;
         }
     }
 }
@@ -264,7 +398,7 @@ static void icmp_receive(const struct ipv4_header* ip, const uint8_t* data, uint
         return;
     }
     const struct icmp_header* icmp = (const struct icmp_header*)data;
-    if (icmp->type != 8 || icmp->code != 0 || !config.configured || ip->dst != config.ip)
+    if (icmp->type != 8 || icmp->code != 0 || !net_is_local_address(ip->dst))
     {
         return;   /* só respondemos ping endereçado a nós */
     }
@@ -303,19 +437,25 @@ static void udp_receive(const struct ipv4_header* ip, const uint8_t* data, uint1
             return;   /* corrompido no caminho */
         }
     }
-    uint16_t port = net_ntohs(udp->dst_port);
+    struct net_udp_datagram d = {
+        .src_ip = ip->src,
+        .dst_ip = ip->dst,
+        .src_port = net_ntohs(udp->src_port),
+        .dst_port = net_ntohs(udp->dst_port),
+        .data = data + sizeof(*udp),
+        .len = (uint16_t)(udp_len - sizeof(*udp)),
+    };
     for (int i = 0; i < UDP_PORTS_MAX; i++)
     {
-        if (udp_ports[i].port == port && udp_ports[i].handler)
+        if (udp_ports[i].port == d.dst_port && udp_ports[i].handler)
         {
-            udp_ports[i].handler(ip->src, net_ntohs(udp->src_port), data + sizeof(*udp),
-                                 (uint16_t)(udp_len - sizeof(*udp)));
+            udp_ports[i].handler(udp_ports[i].context, &d);
             return;
         }
     }
 }
 
-static void ipv4_receive(const uint8_t* data, uint16_t len)
+static void ipv4_input(const uint8_t* data, uint16_t len, bool from_loopback)
 {
     if (len < sizeof(struct ipv4_header))
     {
@@ -333,8 +473,12 @@ static void ipv4_receive(const uint8_t* data, uint16_t len)
     {
         return;   /* fragmentos: não remontamos (quem manda para nós cabe num quadro) */
     }
-    bool for_us = ip->dst == IP_BROADCAST || !config.configured || ip->dst == config.ip ||
-                  is_broadcast(ip->dst);
+    if (!from_loopback && (net_is_loopback(ip->src) || net_is_loopback(ip->dst)))
+    {
+        return;   /* 127.x.x.x vindo do cabo é falsificado ("marciano", RFC 1122) */
+    }
+    bool for_us = from_loopback || ip->dst == IP_BROADCAST || !config.configured ||
+                  ip->dst == config.ip || net_is_broadcast(ip->dst);
     if (!for_us)
     {
         return;
@@ -353,7 +497,13 @@ static void ipv4_receive(const uint8_t* data, uint16_t len)
 
 void net_receive(const void* frame, uint16_t len)
 {
-    if (!device || len < ETH_HEADER)
+    if (!device)
+    {
+        return;
+    }
+    stats.rx_packets++;
+    stats.rx_bytes += len;
+    if (len < ETH_HEADER)
     {
         return;
     }
@@ -371,6 +521,6 @@ void net_receive(const void* frame, uint16_t len)
     }
     else if (type == ETH_TYPE_IPV4)
     {
-        ipv4_receive(payload, payload_len);
+        ipv4_input(payload, payload_len, false);
     }
 }

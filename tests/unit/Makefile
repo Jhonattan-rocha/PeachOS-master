@@ -33,13 +33,19 @@ SRC_malloc  := $(ROOT)/programs/stdlib/src/stdlib/malloc.c $(LIB)
 SRC_terminal := $(ROOT)/src/video/terminal.c $(LIB)
 SRC_disk    := $(ROOT)/src/disk/disk.c $(LIB)
 SRC_net     := $(ROOT)/src/net/net.c $(ROOT)/src/net/arp.c $(ROOT)/src/net/dhcp.c $(STUBS) $(LIB)
+SRC_socket  := $(ROOT)/src/net/socket.c $(SRC_net)
+SRC_inet    := $(ROOT)/programs/stdlib/src/net/inet.c $(LIB)
 
 # O malloc da libpeach tem os mesmos nomes da libc do Linux: renomeia.
 EXTRA_malloc := -I$(ROOT)/programs/stdlib/src \
                 -Dmalloc=pl_malloc -Dfree=pl_free -Drealloc=pl_realloc -Dcalloc=pl_calloc \
                 -Dsbrk=pl_sbrk -Dexit=pl_exit -Dprint=pl_print -Dabort=pl_abort
 
-TESTS := heap string printf pparser elf fat16 malloc terminal disk net
+# inet_pton/inet_ntop/errno também existem na glibc: renomeia.
+EXTRA_inet := -I$(ROOT)/programs/stdlib/src \
+              -Dinet_pton=pl_inet_pton -Dinet_ntop=pl_inet_ntop -Derrno=pl_errno
+
+TESTS := heap string printf pparser elf fat16 malloc terminal disk net socket inet
 BINS  := $(addprefix $(BUILD)/test_,$(TESTS))
 
 # -----------------------------------------------------------------------------
@@ -60,7 +66,7 @@ PKG_BINS  := $(addprefix $(BUILD)/test_,$(PKG_TESTS))
 all: $(BINS) $(PKG_BINS)
 
 define TEST_RULE
-$(BUILD)/test_$(1): test_$(1).c $$(SRC_$(1)) test.h stubs.h host_prefix.h
+$(BUILD)/test_$(1): test_$(1).c $$(SRC_$(1)) test.h stubs.h host_prefix.h net_fixtures.h
 	@mkdir -p $$(@D)
 	@printf '  %-7s %s\n' HOSTCC test_$(1)
 	@$$(CC) $$(CFLAGS) $$(EXTRA_$(1)) -o $$@ test_$(1).c $$(SRC_$(1)) $$(LDFLAGS)

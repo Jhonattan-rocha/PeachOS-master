@@ -2,6 +2,7 @@
 #include "task/task.h"
 #include "loader/formats/elfloader.h"
 #include "fs/file.h"
+#include "net/socket.h"
 #include "memory/heap/kheap.h"
 #include "memory/paging/paging.h"
 #include "console/console.h"
@@ -246,7 +247,15 @@ int process_fd_close(struct process* process, int fd)
         return target;
     }
     process->files[fd] = PROCESS_FD_FREE;
-    return target == PROCESS_FD_CONSOLE ? PEACHOS_ALL_OK : vfs_close(target);
+    if (target == PROCESS_FD_CONSOLE)
+    {
+        return PEACHOS_ALL_OK;
+    }
+    if (process_fd_is_socket(target))
+    {
+        return socket_close(process_fd_socket_index(target));
+    }
+    return vfs_close(target);
 }
 
 /* ---------------------------------------------------------------------------

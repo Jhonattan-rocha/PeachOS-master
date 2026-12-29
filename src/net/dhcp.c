@@ -68,7 +68,7 @@ static uint32_t retry_delay;
 static uint32_t offered_ip;
 static uint32_t server_id;
 
-static void handle_reply(uint32_t src_ip, uint16_t src_port, const uint8_t* data, uint16_t len);
+static void handle_reply(void* context, const struct net_udp_datagram* d);
 
 void dhcp_reset(void)
 {
@@ -124,7 +124,7 @@ static void start(uint32_t now_ms)
     retry_delay = RETRY_FIRST_MS;
     retry_at = now_ms + retry_delay;
     net_udp_unbind(DHCP_CLIENT_PORT);
-    net_udp_bind(DHCP_CLIENT_PORT, handle_reply);
+    net_udp_bind(DHCP_CLIENT_PORT, handle_reply, NULL);
     send_message(DHCPDISCOVER);
 }
 
@@ -194,10 +194,12 @@ static bool parse_options(const uint8_t* p, const uint8_t* end, struct options* 
     return true;
 }
 
-static void handle_reply(uint32_t src_ip, uint16_t src_port, const uint8_t* data, uint16_t len)
+static void handle_reply(void* context, const struct net_udp_datagram* d)
 {
+    const uint8_t* data = d->data;
+    uint16_t len = d->len;
     size_t header = offsetof(struct dhcp_message, options);
-    if (len < header || src_port != DHCP_SERVER_PORT)
+    if (len < header || d->src_port != DHCP_SERVER_PORT)
     {
         return;
     }
@@ -216,7 +218,7 @@ static void handle_reply(uint32_t src_ip, uint16_t src_port, const uint8_t* data
     if (state == DHCP_SELECTING && opt.type == DHCPOFFER && m->yiaddr)
     {
         offered_ip = m->yiaddr;
-        server_id = opt.has_server ? opt.server : src_ip;
+        server_id = opt.has_server ? opt.server : d->src_ip;
         state = DHCP_REQUESTING;
         retry_delay = RETRY_FIRST_MS;
         retry_at = net_now() + retry_delay;

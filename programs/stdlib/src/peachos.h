@@ -15,6 +15,7 @@
 #include "peachos/types.h"
 #include "peachos/syscall.h"
 #include "peachos/errno.h"
+#include "peachos/socket.h"
 #include "lib/strerror.h"
 
 /* ---- Console ---------------------------------------------------------- */
@@ -92,6 +93,8 @@ int getcwd(char* buf, size_t size);
 int uname(struct peachos_uname* out);
 /** Disco "index:/": 0 e preenche @p out, ou -ENODEV se não existe. */
 int peachos_diskinfo(int index, struct peachos_diskinfo* out);
+/** Placa de rede @p index (0 = eth0): 0 e preenche @p out, ou -ENODEV. */
+int peachos_netinfo(int index, struct peachos_netinfo* out);
 int msleep(unsigned ms);
 unsigned uptime_ms(void);
 int peachos_meminfo(struct peachos_meminfo* out);

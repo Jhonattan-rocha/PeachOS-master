@@ -65,3 +65,12 @@ SYSCALL peachos_sbrk_raw,              31, 1
 SYSCALL rename,                        32, 2
 SYSCALL uname,                         33, 1
 SYSCALL peachos_diskinfo,              34, 2
+; Sockets (etapa 4b): include/peachos/socket.h e programs/stdlib/src/sys/socket.h
+SYSCALL socket,                        35, 3
+SYSCALL bind,                          36, 3
+SYSCALL connect,                       37, 3
+SYSCALL sendto,                        38, 6
+SYSCALL recvfrom,                      39, 6
+SYSCALL setsockopt,                    40, 5
+SYSCALL getsockname,                   41, 3
+SYSCALL peachos_netinfo,               42, 2

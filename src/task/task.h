@@ -10,7 +10,9 @@
  *
  * Estados:
  *   READY    pode rodar (o escalonador escolhe em rodízio)
- *   BLOCKED  esperando algo: tecla, filho terminar ou tempo passar
+ *   BLOCKED  esperando algo: tecla, filho terminar, tempo passar ou um
+ *            datagrama chegar. Uma espera pode ter PRAZO (task_block_until):
+ *            o timer acorda a tarefa quando ele vence, se nada a acordou antes.
  *
  * Quando nenhuma tarefa está pronta, o kernel fica em `hlt` (CPU parada até
  * a próxima interrupção) em vez de girar em espera ativa como antes.
@@ -54,6 +56,7 @@ enum task_wait
     WAIT_KEYBOARD,   /* SYS_GETKEY sem tecla no buffer      */
     WAIT_CHILD,      /* SYS_SYSTEM em primeiro plano        */
     WAIT_SLEEP,      /* SYS_SLEEP                           */
+    WAIT_SOCKET,     /* recvfrom sem datagrama na fila      */
 };
 
 struct task
@@ -64,7 +67,8 @@ struct task
 
     enum task_state state;
     enum task_wait wait;
-    uint32_t wake_tick;   /* WAIT_SLEEP */
+    bool timed;           /* a espera tem prazo: wake_tick */
+    uint32_t wake_tick;
     int wait_pid;         /* WAIT_CHILD */
 
     struct task* next;
@@ -97,13 +101,18 @@ bool task_is_runnable(struct task* task);
 /** Bloqueia a tarefa; ao acordar ela verá @p resume_value em EAX. */
 void task_block(struct task* task, enum task_wait reason, uint32_t resume_value);
 
+/** Como task_block, mas o timer acorda a tarefa quando pit_ticks() chegar a
+ *  @p deadline_tick (se nada a acordar antes). */
+void task_block_until(struct task* task, enum task_wait reason, uint32_t resume_value,
+                      uint32_t deadline_tick);
+
 /** Acorda a tarefa sem mexer nos registradores (syscall reiniciada). */
 void task_unblock(struct task* task);
 
 /** Acorda a tarefa; @p result vira o valor de retorno da syscall. */
 void task_wake(struct task* task, uint32_t result);
 
-/** Acorda as tarefas cujo sleep venceu (chamado pelo timer). */
+/** Acorda as tarefas cujo prazo venceu (chamado pelo timer). */
 void task_wake_sleepers(void);
 
 /**

@@ -14,6 +14,7 @@
 #include "stdio/stdio.h"
 #include "stdlib/stdlib.h"
 #include "string/string.h"
+#include "arpa/inet.h"
 
 #define LINE_MAX 256
 #define MAX_ARGS PEACHOS_MAX_ARGUMENTS
@@ -493,6 +494,45 @@ static int cmd_disks(struct command* cmd)
     return 0;
 }
 
+/* 255.255.255.0 → 24 */
+static int prefix_length(uint32_t netmask)
+{
+    int bits = 0;
+    for (uint32_t m = ntohl(netmask); m & 0x80000000u; m <<= 1)
+    {
+        bits++;
+    }
+    return bits;
+}
+
+static int cmd_ifconfig(struct command* cmd)
+{
+    struct peachos_netinfo n;
+    for (int i = 0; peachos_netinfo(i, &n) == 0; i++)
+    {
+        char ip[INET_ADDRSTRLEN], gw[INET_ADDRSTRLEN], dns[INET_ADDRSTRLEN], server[INET_ADDRSTRLEN];
+        dprintf(cmd->out, "%-5s %s  MAC %02x:%02x:%02x:%02x:%02x:%02x  link %s\n", n.name, n.driver,
+                n.mac[0], n.mac[1], n.mac[2], n.mac[3], n.mac[4], n.mac[5], n.link_up ? "ok" : "desligado");
+        if (n.configured)
+        {
+            inet_ntop(AF_INET, &n.ip, ip, sizeof(ip));
+            inet_ntop(AF_INET, &n.gateway, gw, sizeof(gw));
+            inet_ntop(AF_INET, &n.dns, dns, sizeof(dns));
+            inet_ntop(AF_INET, &n.dhcp_server, server, sizeof(server));
+            dprintf(cmd->out, "      inet %s/%d  gateway %s  dns %s\n", ip, prefix_length(n.netmask), gw, dns);
+            dprintf(cmd->out, "      DHCP: servidor %s, emprestimo de %u s\n", server, (unsigned)n.lease_seconds);
+        }
+        else
+        {
+            dprintf(cmd->out, "      sem endereco (DHCP em andamento)\n");
+        }
+        dprintf(cmd->out, "      rx %u pacotes (%u bytes)  tx %u pacotes (%u bytes)\n", (unsigned)n.rx_packets,
+                (unsigned)n.rx_bytes, (unsigned)n.tx_packets, (unsigned)n.tx_bytes);
+    }
+    dprintf(cmd->out, "lo    inet 127.0.0.1/8 (loopback)\n");
+    return 0;
+}
+
 static int cmd_status(struct command* cmd)
 {
     dprintf(cmd->out, "%d\n", last_status);
@@ -515,6 +555,7 @@ static const struct builtin builtins[] = {
     { "kill",     cmd_kill,     "pid",           "encerra um processo" },
     { "mem",      cmd_mem,      "",              "uso de memoria do kernel" },
     { "disks",    cmd_disks,    "",              "discos encontrados (0:/, 1:/...)" },
+    { "ifconfig", cmd_ifconfig, "",              "placa de rede e endereco (DHCP)" },
     { "sleep",    cmd_sleep,    "ms",            "espera alguns milissegundos" },
     { "status",   cmd_status,   "",              "codigo de saida do ultimo comando" },
     { "uname",    cmd_uname,    "",              "versao do sistema e da ABI" },

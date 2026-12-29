@@ -93,7 +93,7 @@ static void send_arp(uint16_t oper, const uint8_t dst_mac[ETH_ALEN], const uint8
     p->spa = net_config()->ip;
     memcpy(p->tha, tha, ETH_ALEN);
     p->tpa = tpa;
-    dev->send(dev, frame, sizeof(frame));
+    net_device_send(frame, sizeof(frame));
 }
 
 void arp_request(uint32_t ip)
@@ -106,13 +106,12 @@ void arp_request(uint32_t ip)
 /* Envia o que esperava por este IP. */
 static void flush(uint32_t ip, const uint8_t mac[ETH_ALEN])
 {
-    struct net_device* dev = net_device();
     for (int i = 0; i < ARP_PENDING; i++)
     {
         if (pending[i].used && pending[i].ip == ip)
         {
             memcpy(((struct eth_header*)pending[i].frame)->dst, mac, ETH_ALEN);
-            dev->send(dev, pending[i].frame, pending[i].len);
+            net_device_send(pending[i].frame, pending[i].len);
             pending[i].used = false;
         }
     }
@@ -158,7 +157,7 @@ int arp_queue(uint32_t next_hop, const uint8_t* frame, uint16_t len, uint32_t no
     }
     if (slot < 0)
     {
-        return -ENOMEM;   /* fila cheia: quem enviou tenta de novo */
+        return -EAGAIN;   /* fila cheia: quem enviou tenta de novo */
     }
     pending[slot].used = true;
     pending[slot].ip = next_hop;

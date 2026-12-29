@@ -136,7 +136,7 @@ image: $(OS_IMG) $(DISK1_IMG)
 # instalados no disco 0: a raiz é montada pelo PRÓPRIO pkg, compilado para o
 # Linux e rodando com --root, então o que vai para a imagem é exatamente o
 # que o pkg do PeachOS gravaria. O resto se instala com `pkg install NOME`.
-IMAGE_SET    := base shell pkg hello blank crash selftest
+IMAGE_SET    := base shell pkg hello blank crash selftest udp
 
 HOSTCC       ?= gcc
 HOST_PKG     := $(BUILD)/host/pkg

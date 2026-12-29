@@ -50,8 +50,7 @@ int isr80h_command_sleep(struct task* task)
     }
 
     uint32_t ticks = (uint32_t)(((uint64_t)ms * PEACHOS_TIMER_HZ + 999) / 1000);
-    task->wake_tick = pit_ticks() + ticks;
-    task_block(task, WAIT_SLEEP, 0);
+    task_block_until(task, WAIT_SLEEP, 0, pit_ticks() + ticks);
     task_run_next();
 }
 

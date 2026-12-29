@@ -38,6 +38,21 @@
 #define EPERM        26   /**< operação não permitida                        */
 #define EXDEV        27   /**< operação entre discos diferentes              */
 
-#define PEACHOS_ERRNO_MAX 27
+/* Rede (etapa 4b). Os nomes são os do Unix; os números, do PeachOS. */
+#define ENOTSOCK        28   /**< o descritor não é um socket                 */
+#define EAFNOSUPPORT    29   /**< família de endereços não suportada          */
+#define EPROTONOSUPPORT 30   /**< tipo de socket ou protocolo não suportado   */
+#define EADDRINUSE      31   /**< a porta já tem dono                         */
+#define EADDRNOTAVAIL   32   /**< o endereço não é desta máquina              */
+#define ENETUNREACH     33   /**< sem rota: rede não configurada              */
+#define EAGAIN          34   /**< nada agora (sem dados, tempo esgotado ou
+                                  fila cheia): tente de novo                  */
+#define EDESTADDRREQ    35   /**< falta o endereço de destino                 */
+#define EMSGSIZE        36   /**< mensagem grande demais para um datagrama    */
+#define EACCES          37   /**< permissão negada (ex.: broadcast sem
+                                  SO_BROADCAST)                               */
+#define ENOPROTOOPT     38   /**< opção de socket desconhecida                */
+
+#define PEACHOS_ERRNO_MAX 38
 
 #endif

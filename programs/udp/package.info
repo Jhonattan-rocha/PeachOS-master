@@ -1,0 +1,6 @@
+# Receita do pacote udp (formato: docs/conceitos/08-pacotes.md).
+# O build acrescenta BIN/udp.elf e preenche arch e abi.
+name = udp
+version = 1.0.0-1
+description = Envia e recebe datagramas UDP (testa a rede)
+license = GPL-2.0

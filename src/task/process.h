@@ -27,11 +27,27 @@ struct process_allocation
     size_t size;
 };
 
-/* Valores especiais na tabela de arquivos do processo. Os fds da VFS vão de
- * 1 a PEACHOS_MAX_FILE_DESCRIPTORS; o console usa um valor POSITIVO fora
- * dessa faixa, para não ser confundido com um código de erro negativo. */
+/* O que cada posição da tabela de arquivos do processo guarda:
+ *
+ *   0                    livre
+ *   1 ... 128            um fd da VFS (PEACHOS_MAX_FILE_DESCRIPTORS)
+ *   0x10000              o console
+ *   0x20000 + i          o socket i (net/socket.h)
+ *
+ * Todos POSITIVOS, para não se confundirem com um código de erro. */
 #define PROCESS_FD_FREE     0
 #define PROCESS_FD_CONSOLE  0x10000
+#define PROCESS_FD_SOCKET   0x20000
+
+static inline bool process_fd_is_socket(int target)
+{
+    return (target & ~0xFFFF) == PROCESS_FD_SOCKET;
+}
+
+static inline int process_fd_socket_index(int target)
+{
+    return target - PROCESS_FD_SOCKET;
+}
 
 struct process
 {

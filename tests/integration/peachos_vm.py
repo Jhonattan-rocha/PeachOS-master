@@ -35,14 +35,16 @@ class PeachVM:
     def __init__(self, image: Path, qemu: str = "qemu-system-i386", keep_image: bool = False,
                  extra_args: list[str] | None = None,
                  disks: dict[int, Path | Callable[[Path], None]] | None = None,
-                 net: str = "user", capture: bool = False):
+                 net: str = "user", capture: bool = False, hostfwd: list[str] | None = None):
         """disks: discos extras por posição IDE (1 = primário escravo, 2 e 3 =
         secundário mestre/escravo). Cada um é uma imagem a copiar ou uma
         função que fabrica a imagem no caminho recebido.
 
         net: "user" (e1000 na rede do QEMU, com DHCP), "isolada" (e1000
         num hub sem mais ninguém: ninguém responde) ou "none" (sem placa).
-        capture: grava o tráfego da placa em self.pcap."""
+        capture: grava o tráfego da placa em self.pcap.
+        hostfwd: portas do host encaminhadas ao PeachOS (rede "user"), no
+        formato do QEMU: "udp:127.0.0.1:15007-:7" (host 15007 → PeachOS 7)."""
         self.workdir = Path(tempfile.mkdtemp(prefix="peachos-test-"))
         self.image = self.workdir / "os.img"
         shutil.copy(image, self.image)       # cada sessão escreve na sua cópia
@@ -61,6 +63,8 @@ class PeachVM:
             network = ["-nic", "none"]
         else:
             backend = "user,id=rede" if net == "user" else "hubport,id=rede,hubid=0"
+            for rule in hostfwd or []:
+                backend += f",hostfwd={rule}"
             network = ["-netdev", backend, "-device", "e1000,netdev=rede"]
             if capture:
                 network += ["-object", f"filter-dump,id=captura,netdev=rede,file={self.pcap}"]

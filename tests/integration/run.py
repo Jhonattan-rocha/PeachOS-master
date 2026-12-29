@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -30,15 +31,17 @@ TESTS = []
 
 
 def test(fn=None, *, qemu_args: tuple[str, ...] = (), disks: dict | None = None,
-         net: str = "user", capture: bool = False):
+         net: str = "user", capture: bool = False, udp_forward: tuple[int, ...] = ()):
     """Registra um teste. `qemu_args` muda a máquina virtual; `disks` liga
     discos extras por posição IDE: o nome de uma imagem do build
-    ("disk1.img") ou uma função que fabrica a imagem."""
+    ("disk1.img") ou uma função que fabrica a imagem. `udp_forward`: portas
+    UDP do PeachOS que o host alcança (vm.host_port[porta] diz por onde)."""
     def register(f):
         f.qemu_args = list(qemu_args)
         f.disks = dict(disks or {})
         f.net = net
         f.capture = capture
+        f.udp_forward = tuple(udp_forward)
         TESTS.append(f)
         return f
     return register(fn) if fn else register
@@ -52,6 +55,12 @@ def expect(condition: bool, message: str, output: str = "") -> None:
 def contains(output: str, *needles: str) -> None:
     for needle in needles:
         expect(needle in output, f"esperava encontrar {needle!r}", output)
+
+
+def free_udp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def mem_used_kib(vm: PeachVM) -> int:
@@ -422,6 +431,9 @@ def discos_sem_volume_valido(vm: PeachVM) -> None:
     contains(vm.run("ls 0:/"), "BIN")
 
 
+# O prompt depois de uma saída (começa numa linha nova).
+PROMPT_AFTER_OUTPUT = re.compile(r"\n\d:/[^\n>\[\]]*> ")
+
 GUEST_MAC = "52:54:00:12:34:56"   # o MAC padrão do e1000 do QEMU
 SLIRP_MAC = "52:55:0a:00:02:02"   # o "gateway" da rede user do QEMU
 
@@ -475,9 +487,69 @@ def rede_sem_servidor_dhcp(vm: PeachVM) -> None:
 
 @test(net="none")
 def sem_placa_de_rede(vm: PeachVM) -> None:
-    """Sem placa, o boot avisa e o resto funciona."""
+    """Sem placa, o boot avisa e o resto funciona; o loopback também."""
     contains(vm.output, "[aviso] rede: nenhuma placa e1000")
     contains(vm.run("hello"), "Ola do PeachOS")
+    out = vm.run("ifconfig")
+    expect(out.strip() == "lo    inet 127.0.0.1/8 (loopback)", "sem placa, só o loopback", out)
+    contains(vm.run("udp send 10.0.2.2 7 oi"), "udp: sendto: rede inacessivel", "codigo 2")
+    contains(vm.run("selftest sockets", timeout=60), "sockets  ok", " 0 falhas")
+
+
+@test
+def sockets_no_kernel(vm: PeachVM) -> None:
+    """As syscalls de socket pelo loopback, de dentro do PeachOS: erros,
+    portas, connect, PEEK, prazo (SO_RCVTIMEO), bloqueio até outro processo
+    mandar, e o socket fechado quando o processo sai."""
+    contains(vm.run("selftest sockets", timeout=60), "sockets  ok", " 0 falhas")
+    out = vm.run("ifconfig")
+    contains(out, f"eth0  e1000  MAC {GUEST_MAC}  link ok",
+             "inet 10.0.2.15/24  gateway 10.0.2.2  dns 10.0.2.3",
+             "DHCP: servidor 10.0.2.2, emprestimo de 86400 s", "lo    inet 127.0.0.1/8")
+    rx = re.search(r"rx (\d+) pacotes .*tx (\d+) pacotes", out)
+    expect(rx is not None and int(rx.group(1)) >= 2 and int(rx.group(2)) >= 2, "contadores", out)
+
+
+@test(capture=True, udp_forward=(7,))
+def udp_com_o_host(vm: PeachVM) -> None:
+    """UDP de verdade entre o PeachOS e um programa no host, nos dois
+    sentidos. Na rede do QEMU, 10.0.2.2 é o host (o 127.0.0.1 dele)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+        server.bind(("127.0.0.1", 0))
+        server.settimeout(10)
+        port = server.getsockname()[1]
+
+        # 1. PeachOS → host → PeachOS: o servidor de eco responde.
+        start = len(vm.output)
+        vm.send(f"udp send 10.0.2.2 {port} ola do PeachOS\n")
+        data, peer = server.recvfrom(2048)
+        server.sendto(b"eco: " + data, peer)
+        vm.wait_for(PROMPT_AFTER_OUTPUT, start=start)
+        expect(data == b"ola do PeachOS", f"o host recebeu {data!r}")
+        contains(vm.output[start:], f"de 10.0.2.2:{port} (19 bytes): eco: ola do PeachOS")
+
+        # 2. host → PeachOS → host: `udp echo` devolve a quem mandou.
+        start = len(vm.output)
+        vm.send("udp echo 7 2\n")
+        vm.wait_for(r"escutando na porta 7", start=start)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.settimeout(10)
+            for text in (b"vindo do host", bytes(range(256)) * 5):
+                client.sendto(text, ("127.0.0.1", vm.host_port[7]))
+                echo, _ = client.recvfrom(4096)
+                expect(echo == text, f"eco diferente: {echo[:40]!r}...")
+        vm.wait_for(PROMPT_AFTER_OUTPUT, start=start)
+        contains(vm.output[start:], "(13 bytes): vindo do host", "(1280 bytes): ")
+
+    # 3. No cabo: checksums certos (conferidos em Python) e a porta efêmera.
+    vm.poweroff()
+    udp = [p for p in pcap.read(vm.pcap) if p.kind == "udp"]
+    expect(udp and all(p.checksums_ok for p in udp), "checksum errado num datagrama")
+    sent = [p for p in udp if p.src_mac == GUEST_MAC and p.fields["data"] == b"ola do PeachOS"]
+    expect(len(sent) == 1, "o datagrama do PeachOS no pcap")
+    expect(49152 <= sent[0].fields["sport"] <= 65535 and sent[0].fields["dport"] == port,
+           f"portas {sent[0].fields['sport']} → {sent[0].fields['dport']}")
+    expect(sent[0].fields["src"] == "10.0.2.15" and sent[0].fields["dst"] == "10.0.2.2", "endereços")
 
 
 @test
@@ -522,6 +594,11 @@ def pkg_remove_e_reinstala(vm: PeachVM) -> None:
     desliga_e_confere_disco(vm)
 
 
+def base_repo_size() -> str:
+    """Quantos pacotes o build pôs no repositório base (build/repo)."""
+    return f"base: {len(list((ROOT / 'build' / 'repo').glob('*.pkg')))} pacote(s)"
+
+
 @test(disks={1: "disk1.img"})
 def repositorio(vm: PeachVM) -> None:
     """O repositório no 1:/REPO: update, search, e `pkg install frase`
@@ -529,7 +606,7 @@ def repositorio(vm: PeachVM) -> None:
     contra o índice. frase e frase-dados não vêm na imagem."""
     contains(vm.run("frase"), "comando nao encontrado")
     contains(vm.run("pkg install frase", timeout=30), "rode 'pkg update'", "codigo 1")
-    contains(vm.run("pkg update", timeout=60), "base: 9 pacote(s) em 1:/REPO")
+    contains(vm.run("pkg update", timeout=60), f"{base_repo_size()} em 1:/REPO")
     contains(vm.run("pkg search frase", timeout=30), "base/frase 1.0.0-1", "base/frase-dados 1.0.0-1")
     contains(vm.run("pkg info frase", timeout=30), "Depende de    frase-dados", "Instalado     nao")
 
@@ -589,7 +666,7 @@ def atualizacao(vm: PeachVM) -> None:
     """pkg upgrade: o repositório "novo" (2:/) tem versões mais novas do
     frase-dados e do próprio pkg, que se atualiza enquanto roda. O REPOS
     editado pelo usuário é mantido (o pacote não o mudou: nada de .pkgnew)."""
-    contains(vm.run("pkg update", timeout=60), "base: 9 pacote(s)")
+    contains(vm.run("pkg update", timeout=60), base_repo_size())
     contains(vm.run("pkg install frase", timeout=120), "frase 1.0.0-1 instalado")
     contains(vm.run("pkg upgrade", timeout=60), "tudo atualizado")
 
@@ -598,7 +675,7 @@ def atualizacao(vm: PeachVM) -> None:
     vm.run("echo origin = 2:/REPO >> 0:/ETC/PKG/REPOS")
     vm.run("echo [base] >> 0:/ETC/PKG/REPOS")
     vm.run("echo origin = 1:/REPO >> 0:/ETC/PKG/REPOS")
-    contains(vm.run("pkg update", timeout=60), "novo: 2 pacote(s) em 2:/REPO", "base: 9 pacote(s)")
+    contains(vm.run("pkg update", timeout=60), "novo: 2 pacote(s) em 2:/REPO", base_repo_size())
     contains(vm.run("pkg search frase", timeout=30), "novo/frase-dados 1.1.0-1 [instalado: 1.0.0-1]")
 
     out = vm.run("pkg upgrade", timeout=180)
@@ -676,7 +753,10 @@ def main() -> int:
     for fn in selected:
         began = time.monotonic()
         disks = {i: args.image.parent / d if isinstance(d, str) else d for i, d in fn.disks.items()}
-        vm = PeachVM(args.image, extra_args=fn.qemu_args, disks=disks, net=fn.net, capture=fn.capture)
+        host_port = {guest: free_udp_port() for guest in fn.udp_forward}
+        vm = PeachVM(args.image, extra_args=fn.qemu_args, disks=disks, net=fn.net, capture=fn.capture,
+                     hostfwd=[f"udp:127.0.0.1:{host}-:{guest}" for guest, host in host_port.items()])
+        vm.host_port = host_port
         try:
             vm.boot()
             fn(vm)

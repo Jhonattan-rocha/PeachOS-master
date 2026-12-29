@@ -13,6 +13,12 @@
 #define IO_CHUNK 512
 #define KEY_EOF 0x04   /* Ctrl+D */
 
+/* Um arquivo da VFS (e não o console nem um socket)? */
+static bool is_vfs(int target)
+{
+    return target != PROCESS_FD_CONSOLE && !process_fd_is_socket(target);
+}
+
 /* SYS_OPEN(path, mode) → fd do processo */
 int isr80h_command_open(struct task* task)
 {
@@ -94,6 +100,10 @@ int isr80h_command_read(struct task* task)
     {
         return read_console(task, buf_ptr, size);
     }
+    if (process_fd_is_socket(target))
+    {
+        return isr80h_socket_read(task, process_fd_socket_index(target), buf_ptr, size);
+    }
 
     char chunk[IO_CHUNK];
     uint32_t total = 0;
@@ -131,6 +141,10 @@ int isr80h_command_write(struct task* task)
     if (target < 0)
     {
         return target;
+    }
+    if (process_fd_is_socket(target))
+    {
+        return isr80h_socket_write(task, process_fd_socket_index(target), buf_ptr, size);
     }
 
     char chunk[IO_CHUNK];
@@ -185,9 +199,9 @@ int isr80h_command_seek(struct task* task)
     {
         return target;
     }
-    if (target == PROCESS_FD_CONSOLE)
+    if (!is_vfs(target))
     {
-        return -ESEEK;
+        return -ESEEK;   /* console e socket são fluxos: não há posição */
     }
     return vfs_seek(target, offset, (FILE_SEEK_MODE)whence);
 }
@@ -207,7 +221,7 @@ int isr80h_command_fstat(struct task* task)
 
     struct peachos_stat stat;
     memset(&stat, 0, sizeof(stat));
-    if (target != PROCESS_FD_CONSOLE)
+    if (is_vfs(target))
     {
         int res = vfs_stat(target, &stat);
         if (res < 0)
@@ -254,7 +268,7 @@ int isr80h_command_readdir(struct task* task)
     {
         return target;
     }
-    if (target == PROCESS_FD_CONSOLE)
+    if (!is_vfs(target))
     {
         return -ENOTDIR;
     }

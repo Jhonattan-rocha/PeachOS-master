@@ -8,6 +8,9 @@
  *   selftest            todos os grupos
  *   selftest malloc     só um grupo
  *   selftest fpu-ruido  (uso interno do grupo fpu: suja a FPU até ser morto)
+ *   selftest udp-ajudante PORTA
+ *                       (uso interno do grupo sockets: da porta 7100, espera
+ *                        300 ms, manda um datagrama para 127.0.0.1:PORTA e sai)
  */
 
 #include "peachos.h"
@@ -15,6 +18,8 @@
 #include "stdlib/stdlib.h"
 #include "string/string.h"
 #include "errno.h"
+#include "sys/socket.h"
+#include "arpa/inet.h"
 #include <stddef.h>
 
 static int checks = 0;
@@ -397,6 +402,219 @@ static void test_fpu(void)
 }
 
 /* ------------------------------------------------------------------------ */
+/* Sockets: tudo pelo loopback (127.0.0.1), que funciona com ou sem placa.   */
+
+#define HELPER_PORT 7100
+
+static struct sockaddr_in loopback(uint16_t port)
+{
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    return a;
+}
+
+static int udp_bound(uint16_t port)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in a = loopback(port);
+    if (fd >= 0 && bind(fd, (struct sockaddr*)&a, sizeof(a)) < 0)
+    {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int send_text(int fd, uint16_t port, const char* text)
+{
+    struct sockaddr_in to = loopback(port);
+    return sendto(fd, text, strlen(text), 0, (struct sockaddr*)&to, sizeof(to));
+}
+
+/* Lê um datagrama como texto (sem esperar). */
+static int recv_text(int fd, char* out, size_t size, int flags)
+{
+    int n = recvfrom(fd, out, size - 1, flags | MSG_DONTWAIT, NULL, NULL);
+    out[n > 0 ? n : 0] = '\0';
+    return n;
+}
+
+/* O processo ajudante: prova que recvfrom bloqueia e é acordado. */
+static int udp_helper(uint16_t port)
+{
+    int fd = udp_bound(HELPER_PORT);
+    msleep(300);
+    int res = send_text(fd, port, "acordou");
+    return res == 7 ? 0 : 1;   /* sai sem close: o kernel fecha o socket */
+}
+
+static void test_sockets(void)
+{
+    char buf[64];
+
+    /* 1. Criar: só IPv4 e UDP por enquanto. */
+    CHECK(socket(99, SOCK_DGRAM, 0) == -EAFNOSUPPORT);
+    CHECK(socket(AF_INET, SOCK_STREAM, 0) == -EPROTONOSUPPORT);
+    CHECK(socket(AF_INET, SOCK_DGRAM, IPPROTO_TCP) == -EPROTONOSUPPORT);
+
+    /* 2. bind: porta única, endereço nosso, uma vez só. */
+    int a = udp_bound(7001);
+    CHECK(a >= 0);
+    CHECK(udp_bound(7001) < 0);
+    int b = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    CHECK(b >= 0);
+    struct sockaddr_in addr = loopback(7001);
+    CHECK(bind(b, (struct sockaddr*)&addr, sizeof(addr)) == -EADDRINUSE);
+    addr = loopback(7002);
+    inet_pton(AF_INET, "10.9.9.9", &addr.sin_addr);
+    CHECK(bind(b, (struct sockaddr*)&addr, sizeof(addr)) == -EADDRNOTAVAIL);
+    CHECK(bind(b, (struct sockaddr*)&addr, 8) == -EINVARG);           /* tamanho curto */
+    addr.sin_family = 99;
+    CHECK(bind(b, (struct sockaddr*)&addr, sizeof(addr)) == -EAFNOSUPPORT);
+    addr = loopback(7005);
+    CHECK(bind(a, (struct sockaddr*)&addr, sizeof(addr)) == -EINVARG);  /* já tem porta */
+
+    /* 3. Sem bind, o primeiro envio escolhe uma porta efêmera. */
+    CHECK(send_text(b, 7001, "ola") == 3);
+    struct sockaddr_in me;
+    socklen_t len = sizeof(me);
+    CHECK(getsockname(b, (struct sockaddr*)&me, &len) == 0);
+    uint16_t b_port = ntohs(me.sin_port);
+    CHECK(len == sizeof(me) && me.sin_family == AF_INET);
+    CHECK(b_port >= 49152);
+    CHECK(me.sin_addr.s_addr == INADDR_ANY);
+
+    /* 4. Chega com o remetente certo; um datagrama por leitura. */
+    struct sockaddr_in from;
+    len = sizeof(from);
+    int n = recvfrom(a, buf, sizeof(buf), MSG_DONTWAIT, (struct sockaddr*)&from, &len);
+    CHECK(n == 3 && memcmp(buf, "ola", 3) == 0);
+    CHECK(ntohs(from.sin_port) == b_port && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+    CHECK(recv_text(a, buf, sizeof(buf), 0) == -EAGAIN);
+
+    /* 5. PEEK não tira da fila; o resto de um datagrama grande se perde. */
+    send_text(b, 7001, "abcdefghij");
+    send_text(b, 7001, "segundo");
+    CHECK(recv(a, buf, 4, MSG_PEEK | MSG_DONTWAIT) == 4);
+    CHECK(recv(a, buf, 4, MSG_DONTWAIT) == 4 && memcmp(buf, "abcd", 4) == 0);
+    CHECK(recv_text(a, buf, sizeof(buf), 0) == 7 && strcmp(buf, "segundo") == 0);
+
+    /* 6. Ponteiro inválido: -EFAULT, e o datagrama continua na fila. */
+    send_text(b, 7001, "fica");
+    CHECK(recv(a, (void*)0x10, 8, MSG_DONTWAIT) == -EFAULT);
+    CHECK(recv_text(a, buf, sizeof(buf), 0) == 4 && strcmp(buf, "fica") == 0);
+
+    /* 7. Endereço truncado: copia o que cabe e diz o tamanho real. */
+    memset(&me, 0xAA, sizeof(me));
+    len = 4;
+    CHECK(getsockname(a, (struct sockaddr*)&me, &len) == 0);
+    CHECK(len == sizeof(me) && me.sin_family == AF_INET && me.sin_port == htons(7001));
+    CHECK(me.sin_addr.s_addr == 0xAAAAAAAAu);
+
+    /* 8. connect: destino padrão (send, write) e filtro do que chega. */
+    int c = udp_bound(7003);
+    addr = loopback(7001);
+    CHECK(send(c, "x", 1, 0) == -EDESTADDRREQ);
+    CHECK(connect(c, (struct sockaddr*)&addr, sizeof(addr)) == 0);
+    CHECK(write(c, "por write", 9) == 9);
+    CHECK(recv_text(a, buf, sizeof(buf), 0) == 9 && strcmp(buf, "por write") == 0);
+    send_text(b, 7003, "estranho");                /* b não é o par de c */
+    send_text(a, 7003, "do par");
+    CHECK(read(c, buf, sizeof(buf)) == 6 && memcmp(buf, "do par", 6) == 0);
+    CHECK(recv_text(c, buf, sizeof(buf), 0) == -EAGAIN);
+    struct sockaddr unspec = { .sa_family = AF_UNSPEC };
+    CHECK(connect(c, &unspec, sizeof(unspec)) == 0);
+    send_text(b, 7003, "agora sim");
+    CHECK(recv_text(c, buf, sizeof(buf), 0) == 9);
+
+    /* 9. Erros de envio. */
+    static char big[PEACHOS_UDP_PAYLOAD_MAX + 1];
+    struct sockaddr_in to = loopback(7001);
+    CHECK(sendto(b, big, sizeof(big), 0, (struct sockaddr*)&to, sizeof(to)) == -EMSGSIZE);
+    CHECK(sendto(b, big, sizeof(big) - 1, 0, (struct sockaddr*)&to, sizeof(to)) == PEACHOS_UDP_PAYLOAD_MAX);
+    CHECK(recv(a, big, sizeof(big), MSG_DONTWAIT) == PEACHOS_UDP_PAYLOAD_MAX);
+    to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    CHECK(sendto(b, "x", 1, 0, (struct sockaddr*)&to, sizeof(to)) == -EACCES);
+    int on = 1;
+    CHECK(setsockopt(b, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on)) == 0);
+    CHECK(sendto(b, "x", 1, 0, (struct sockaddr*)&to, sizeof(to)) != -EACCES);
+    to = loopback(0);
+    CHECK(sendto(b, "x", 1, 0, (struct sockaddr*)&to, sizeof(to)) == -EINVARG);   /* porta 0 */
+    to = loopback(7001);
+    inet_pton(AF_INET, "8.8.8.8", &to.sin_addr);
+    CHECK(sendto(a, "x", 1, 0, (struct sockaddr*)&to, sizeof(to)) == -EINVARG);   /* a é só do 127.0.0.1 */
+    CHECK(send(1, "x", 1, 0) == -ENOTSOCK);
+    CHECK(send(15, "x", 1, 0) == -EBADF);
+    CHECK(lseek(a, 0, PEACHOS_SEEK_SET) == -ESEEK);
+    CHECK(recv(a, buf, sizeof(buf), 0x1000) == -EINVARG);                          /* flag desconhecida */
+    CHECK(setsockopt(a, 99, SO_RCVTIMEO, &on, sizeof(on)) == -ENOPROTOOPT);
+    CHECK(setsockopt(a, SOL_SOCKET, 999, &on, sizeof(on)) == -ENOPROTOOPT);
+    struct timeval bad = { 0, 1000000 };
+    CHECK(setsockopt(a, SOL_SOCKET, SO_RCVTIMEO, &bad, sizeof(bad)) == -EINVARG);
+
+    /* 10. Prazo: SO_RCVTIMEO devolve -EAGAIN depois do tempo, nem antes. */
+    struct timeval tv = { 0, 200000 };
+    CHECK(setsockopt(a, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0);
+    unsigned t0 = uptime_ms();
+    CHECK(recv(a, buf, sizeof(buf), 0) == -EAGAIN);
+    unsigned waited = uptime_ms() - t0;
+    CHECK(waited >= 190 && waited < 1000);
+    struct timeval tiny = { 0, 1 };   /* 1 µs ainda é um prazo, não "para sempre" */
+    CHECK(setsockopt(a, SOL_SOCKET, SO_RCVTIMEO, &tiny, sizeof(tiny)) == 0);
+    t0 = uptime_ms();
+    CHECK(recv(a, buf, sizeof(buf), 0) == -EAGAIN);
+    CHECK(uptime_ms() - t0 < 100);
+
+    /* 11. Bloqueio de verdade: outro processo manda daqui a 300 ms. */
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    setsockopt(a, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    struct command_argument helper_port = { "7001", NULL };
+    struct command_argument helper_arg = { "udp-ajudante", &helper_port };
+    struct command_argument helper = { "selftest", &helper_arg };
+    t0 = uptime_ms();
+    CHECK(peachos_system_flags(&helper, PEACHOS_SYSTEM_BACKGROUND) > 0);
+    len = sizeof(from);
+    n = recvfrom(a, buf, sizeof(buf) - 1, 0, (struct sockaddr*)&from, &len);
+    waited = uptime_ms() - t0;
+    CHECK(n == 7 && memcmp(buf, "acordou", 7) == 0);
+    CHECK(ntohs(from.sin_port) == HELPER_PORT);
+    CHECK(waited >= 250 && waited < 4000);   /* esperou o ajudante, não o prazo */
+
+    /* 12. O ajudante saiu sem close: o kernel fechou o socket dele e a
+     *     porta voltou a ficar livre. */
+    int again = -1;
+    for (int i = 0; i < 40 && again < 0; i++)
+    {
+        again = udp_bound(HELPER_PORT);
+        if (again < 0)
+        {
+            msleep(50);
+        }
+    }
+    CHECK(again >= 0);
+
+    /* 13. close solta a porta na hora. */
+    CHECK(close(a) == 0);
+    a = udp_bound(7001);
+    CHECK(a >= 0);
+
+    /* 14. A placa, se houver: eth0. */
+    struct peachos_netinfo info;
+    int res = peachos_netinfo(0, &info);
+    CHECK(res == -ENODEV || (res == 0 && strcmp(info.name, "eth0") == 0));
+    CHECK(peachos_netinfo(1, &info) == -ENODEV);
+
+    close(again);
+    close(a);
+    close(b);
+    close(c);
+}
+
+/* ------------------------------------------------------------------------ */
 
 struct group
 {
@@ -408,6 +626,7 @@ static const struct group groups[] = {
     { "malloc", test_malloc },
     { "files",  test_files },
     { "fpu",    test_fpu },
+    { "sockets", test_sockets },
 };
 
 int main(int argc, char** argv)
@@ -417,6 +636,10 @@ int main(int argc, char** argv)
     if (only && strcmp(only, "fpu-ruido") == 0)
     {
         fpu_noise();
+    }
+    if (only && strcmp(only, "udp-ajudante") == 0 && argc > 2)
+    {
+        return udp_helper((uint16_t)atoi(argv[2]));
     }
 
     for (size_t i = 0; i < sizeof(groups) / sizeof(groups[0]); i++)

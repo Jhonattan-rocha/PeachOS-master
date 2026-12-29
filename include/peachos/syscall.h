@@ -66,6 +66,19 @@ enum peachos_syscall
     SYS_UNAME,           /**< (struct peachos_uname* out) — sistema, versão, ABI */
     /* --- acrescentadas depois de congelar a v1 (só se acrescenta) --- */
     SYS_DISKINFO,        /**< (int index, struct peachos_diskinfo* out) → 0, ou -ENODEV */
+    /* Sockets (etapa 4b; structs e constantes em peachos/socket.h) */
+    SYS_SOCKET,          /**< (int family, int type, int protocol) → fd            */
+    SYS_BIND,            /**< (int fd, const struct peachos_sockaddr_in* addr, uint32_t len) */
+    SYS_CONNECT,         /**< (int fd, const struct peachos_sockaddr_in* addr, uint32_t len) */
+    SYS_SENDTO,          /**< (int fd, const void* buf, size_t n, int flags,
+                              const struct peachos_sockaddr_in* to, uint32_t len)
+                              → bytes enviados                                      */
+    SYS_RECVFROM,        /**< (int fd, void* buf, size_t n, int flags,
+                              struct peachos_sockaddr_in* from, uint32_t* len)
+                              → bytes recebidos                                     */
+    SYS_SETSOCKOPT,      /**< (int fd, int level, int option, const void* value, uint32_t len) */
+    SYS_GETSOCKNAME,     /**< (int fd, struct peachos_sockaddr_in* out, uint32_t* len) */
+    SYS_NETINFO,         /**< (int index, struct peachos_netinfo* out) → 0, ou -ENODEV */
     SYS_COUNT
 };
 

@@ -60,6 +60,14 @@ void isr80h_register_commands(void)
     isr80h_register_command(SYS_RENAME, isr80h_command_rename);
     isr80h_register_command(SYS_UNAME, isr80h_command_uname);
     isr80h_register_command(SYS_DISKINFO, isr80h_command_diskinfo);
+    isr80h_register_command(SYS_SOCKET, isr80h_command_socket);
+    isr80h_register_command(SYS_BIND, isr80h_command_bind);
+    isr80h_register_command(SYS_CONNECT, isr80h_command_connect);
+    isr80h_register_command(SYS_SENDTO, isr80h_command_sendto);
+    isr80h_register_command(SYS_RECVFROM, isr80h_command_recvfrom);
+    isr80h_register_command(SYS_SETSOCKOPT, isr80h_command_setsockopt);
+    isr80h_register_command(SYS_GETSOCKNAME, isr80h_command_getsockname);
+    isr80h_register_command(SYS_NETINFO, isr80h_command_netinfo);
 
     for (int i = 0; i < SYS_COUNT; i++)
     {
@@ -83,6 +91,13 @@ void isr80h_block_and_restart(struct task* task, int wait_reason)
 {
     task->registers.ip -= 2;   /* volta para a instrução `int 0x80` (CD 80) */
     task_block(task, (enum task_wait)wait_reason, task->registers.eax);
+    task_run_next();
+}
+
+void isr80h_block_and_restart_until(struct task* task, int wait_reason, uint32_t deadline_tick)
+{
+    task->registers.ip -= 2;
+    task_block_until(task, (enum task_wait)wait_reason, task->registers.eax, deadline_tick);
     task_run_next();
 }
 
