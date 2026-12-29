@@ -109,6 +109,7 @@ Biblioteca estática (`build/programs/libpeach.a`) ligada em todo programa.
 | `ctype.h` | `isdigit`, `isspace`, `toupper`... (nomes padrão) |
 | `lib/ctype.h` | `pl_isdigit`, `pl_toupper`... |
 | `peachos/types.h` | structs da ABI (`peachos_stat`, `peachos_dirent`...) |
+| `sys/socket.h`, `netinet/in.h`, `arpa/inet.h`, `sys/time.h` | sockets com os nomes do POSIX: `socket`, `bind`, `connect`, `sendto`, `recvfrom`, `send`, `recv`, `setsockopt`, `getsockname`, `sockaddr_in`, `htons`/`htonl`, `inet_pton`/`inet_ntop`, `timeval` (veja [sockets](10-sockets.md)) |
 
 O `printf` dos programas e o `kprintf` do kernel usam **o mesmo código**
 (`lib/printf.c`), coberto pelos testes unitários.

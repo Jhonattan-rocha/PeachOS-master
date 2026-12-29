@@ -81,8 +81,14 @@ repositório na nuvem), está em [design/rede.md](design/rede.md).
 - ✅ **4a — A placa e o IP**: PCI; driver do e1000 (anéis de descritores,
   DMA, IRQ); Ethernet, ARP, IPv4, ICMP (responde ping), UDP; DHCP no boot.
   Veja [rede](conceitos/09-rede.md).
-- ⬜ **4b — Sockets UDP**: `socket`, `bind`, `sendto`, `recvfrom`, `close`
-  na ABI (decisão R1).
+- ✅ **4b — Sockets UDP**: syscalls 35–42 (`socket`, `bind`, `connect`,
+  `sendto`, `recvfrom`, `setsockopt`, `getsockname`, `netinfo`) com os
+  valores do Linux; `read`/`write`/`close` em sockets; prazo
+  (`SO_RCVTIMEO`); loopback (R6); `ifconfig` e o programa `udp`. Veja
+  [sockets](conceitos/10-sockets.md).
+- ⬜ **Depois da 4b**: `poll`/`select` (esperar o teclado e um socket ao
+  mesmo tempo); portas efêmeras aleatórias antes do DNS; ICMP "porta
+  inalcançável".
 - ⬜ **4c — TFTP**: `origin = tftp://10.0.2.2/REPO`; o QEMU serve o
   `build/repo` com o servidor TFTP dele.
 - ⬜ **4d — Índice assinado**: ed25519, `INDEX.SIG`, `ETC/PKG/KEYS`

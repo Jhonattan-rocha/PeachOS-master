@@ -77,3 +77,13 @@ o PeachOS e para o Linux.
   **emulado pelo QEMU** segura a recepção por ~1 s depois que o driver a
   liga. A espera pelo link ficou mesmo assim: é o certo numa placa de
   verdade. Veja [rede](conceitos/09-rede.md#97-vendo-os-pacotes).
+- **Etapa 4b, sockets UDP**: as syscalls 35–42 com a interface do Unix. Os
+  valores das constantes e o layout das structs são os do Linux, para a
+  futura camada de compatibilidade não ter o que traduzir (R1). Entrou
+  também o loopback (`127.0.0.1` e o próprio IP), que virou a decisão R6
+  porque programas passam a contar com ele, e foi o que permitiu testar os
+  sockets por dentro do sistema. Para o prazo do `recvfrom`, o escalonador
+  ganhou esperas com prazo genéricas (o `sleep` virou um caso delas). Nos
+  testes de mutação, um mutante que parecia inofensivo mostrou que um envio
+  recusado prendia uma porta antes de falhar; o código já estava certo, e o
+  teste passou a cobrar isso. Veja [sockets](conceitos/10-sockets.md).

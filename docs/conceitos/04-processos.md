@@ -61,13 +61,20 @@ Rodízio (*round-robin*) entre as tarefas **prontas**:
 ```
 estados:   READY ──(syscall que espera)──► BLOCKED
              ▲                                │
-             └──(tecla / filho saiu / tempo)──┘
+             └─(tecla / filho saiu / datagrama / prazo)─┘
 
 motivos de espera (task->wait):
   WAIT_KEYBOARD   getkey/read sem tecla no buffer
   WAIT_CHILD      system() esperando o filho terminar
   WAIT_SLEEP      sleep(ms) até o tick marcado
+  WAIT_SOCKET     recvfrom sem datagrama na fila
 ```
+
+Qualquer espera pode ter **prazo** (`task_block_until`): `task->timed` e
+`task->wake_tick`. A cada tique, o timer acorda quem tem prazo vencido. O
+`sleep` é só uma espera em que nada mais acorda a tarefa; o `recvfrom` com
+`SO_RCVTIMEO` é acordado pelo que vier primeiro, o datagrama ou o prazo
+([syscalls, 9.4](05-syscalls.md#94-reinício-com-prazo-recvfrom)).
 
 `task_run_next()` nunca retorna:
 

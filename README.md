@@ -76,7 +76,10 @@ No PeachOS, digite `help`. Para sair, `poweroff`.
 - **Discos**: detecção dos discos ATA nas quatro posições IDE (o `./peach
   run` liga dois: `0:/` e `1:/`), cache de setores, limites conferidos.
 - **Rede**: PCI, driver do e1000, Ethernet, ARP, IPv4, ICMP (responde ping),
-  UDP e DHCP: o sistema pega endereço sozinho no boot.
+  UDP e DHCP: o sistema pega endereço sozinho no boot. Os programas usam
+  **sockets UDP** com a interface do Unix (`socket`, `bind`, `sendto`,
+  `recvfrom`, `connect`, prazo com `SO_RCVTIMEO`), e o `127.0.0.1` funciona.
+  `ifconfig` mostra a placa; `udp` envia e recebe datagramas.
 - **Arquivos**: VFS + FAT16 com nomes longos (VFAT, UTF-8), leitura,
   escrita, `append`, `mkdir`, `rm` e `mv` em qualquer nível, diretório atual
   e caminhos relativos, datas pelo relógio CMOS. O resultado passa no
@@ -86,7 +89,7 @@ No PeachOS, digite `help`. Para sair, `poweroff`.
 - **Userland**: libpeach (API estilo POSIX, `malloc` com heap próprio,
   `FILE*` com buffer, `printf`), shell com histórico e edição de linha,
   cores ANSI, `mv`/`cp`, redirecionamento `>`/`>>` e `&`, e os programas
-  `hello`, `blank`, `crash` e `selftest`.
+  `hello`, `blank`, `crash`, `udp` e `selftest`.
 - **Pacotes**: tudo no disco é instalado pelo `pkg`, até o sistema base.
   Um repositório no segundo disco (`pkg update`, `pkg install frase`
   instala o programa e a dependência dele, `pkg upgrade` atualiza tudo,
@@ -107,7 +110,15 @@ Tudo em [`docs/`](docs/README.md):
   [processos](docs/conceitos/04-processos.md),
   [**syscalls**](docs/conceitos/05-syscalls.md),
   [sistema de arquivos](docs/conceitos/06-sistema-de-arquivos.md),
-  [programas](docs/conceitos/07-programas.md).
+  [programas](docs/conceitos/07-programas.md),
+  [pacotes](docs/conceitos/08-pacotes.md),
+  [rede](docs/conceitos/09-rede.md),
+  [sockets](docs/conceitos/10-sockets.md).
+- **Desenhos e história**: as decisões de longo prazo
+  ([pacotes](docs/design/gerenciador-de-pacotes.md),
+  [rede](docs/design/rede.md),
+  [outros formatos](docs/design/compatibilidade.md)) e o
+  [histórico](docs/HISTORICO.md) de cada etapa.
 - **Bugs**: [a saga do `mkdir`](docs/bugs/saga-do-mkdir.md) e a
   [análise completa do código original](docs/bugs/ANALISE.md) (47 problemas,
   todos corrigidos e quase todos cobertos por testes).
@@ -117,23 +128,26 @@ Tudo em [`docs/`](docs/README.md):
 ## Qualidade
 
 - Compila com `-Wall -Wextra -Werror` (e mais) em `-O2`, sem nenhum aviso.
-- **2089 verificações unitárias**: o código do kernel, da libpeach e da
+- **2280 verificações unitárias**: o código do kernel, da libpeach e da
   libpkg roda no Linux em 32 bits sob AddressSanitizer e UBSan (heap,
   `malloc`, strings, `printf`, caminhos, ELF, terminal ANSI, FAT16, a camada
-  de disco sobre discos ATA de mentira, a pilha de rede sobre uma placa de
-  mentira, versões, SHA-256, manifesto, tar, banco de pacotes, instalação,
+  de disco sobre discos ATA de mentira, a pilha de rede e os sockets sobre
+  uma placa de mentira, `inet_pton`, versões, SHA-256, manifesto, tar, banco
+  de pacotes, instalação,
   atualização e remoção, repositórios e resolução de dependências). O
   driver FAT16 é testado contra imagens do `mkfs.fat` e conferido por
   `fsck.fat` e `mtools`; a instalação e a atualização são derrubadas por uma
   queda de energia simulada em **cada** passo, e os testes são validados por
   mutação (estragar o código de propósito precisa fazer algum teste falhar).
-- **32 testes de integração**: o sistema boota no QEMU e é operado pela
+- **34 testes de integração**: o sistema boota no QEMU e é operado pela
   serial, cobrindo arquivos, nomes longos, `mv`/`cp`, edição de linha,
   discos em todas as posições IDE (inclusive sem volume ou com volume
   cortado), processos, falhas, `Ctrl+C`, vazamento de memória, testes
   internos (`selftest`), FPU/SSE com dois processos disputando os
   registradores (e numa CPU sem FXSAVE), a rede (DHCP e ARP conferidos no
-  tráfego gravado, e também sem servidor ou sem placa), o `pkg` instalando
+  tráfego gravado, e também sem servidor ou sem placa), sockets (dentro do
+  sistema pelo loopback, e UDP com um programa no host nos dois sentidos),
+  o `pkg` instalando
   do repositório com dependências, atualizando (até a si mesmo), removendo
   e se recuperando de queda de energia, e a consistência dos discos depois
   de desligar.

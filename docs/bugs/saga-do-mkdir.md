@@ -387,7 +387,7 @@ kfree(tmp);                                       // ⚠️ libera a página que
 variáveis locais.
 
 A forma certa de copiar entre kernel e usuário está em
-[`docs/conceitos/05-syscalls.md`](../conceitos/05-syscalls.md#copiando-dados-com-segurança):
+[`docs/conceitos/05-syscalls.md`](../conceitos/05-syscalls.md#8-copiando-dados-com-segurança):
 **traduzir** o endereço virtual do usuário para físico, página por página,
 validando as permissões, sem nunca alterar o mapeamento do processo.
 

@@ -1,7 +1,7 @@
 # Desenho: rede e repositórios remotos
 
-> Status: **aceito** (2026-12-29); etapa 4a implementada. A seção 4 diz o
-> que cada etapa implementa. O método é o do [gerenciador de
+> Status: **aceito** (2026-12-29); etapas 4a e 4b implementadas. A seção 4
+> diz o que cada etapa implementa. O método é o do [gerenciador de
 > pacotes](gerenciador-de-pacotes.md#1-como-decidir-portas-de-mão-única-e-de-mão-dupla):
 > decidir agora só o que fica gravado fora do código.
 
@@ -49,8 +49,49 @@ syscalls novas no fim da tabela (a regra da ABI v1: só acrescentar).
 - Endereços na ABI: `struct peachos_sockaddr_in` com família, porta e
   endereço IPv4 **em ordem de rede**, como o `sockaddr_in` do Unix. IPv6
   ganha uma struct própria se vier.
-- Os números das syscalls e as structs são fixados na etapa 4b, a primeira
-  que precisa deles.
+
+**Fixado na etapa 4b** (`include/peachos/syscall.h` e
+`include/peachos/socket.h`, acrescentados à ABI v1):
+
+| Nº | Syscall | | Nº | Syscall |
+|---:|---|---|---:|---|
+| 35 | `SYS_SOCKET` | | 39 | `SYS_RECVFROM` |
+| 36 | `SYS_BIND` | | 40 | `SYS_SETSOCKOPT` |
+| 37 | `SYS_CONNECT` | | 41 | `SYS_GETSOCKNAME` |
+| 38 | `SYS_SENDTO` | | 42 | `SYS_NETINFO` |
+
+- **`send`, `recv`, `read`, `write` e `close` não são syscalls novas.**
+  `send`/`recv` são `sendto`/`recvfrom` sem endereço, na libpeach (como na
+  musl); `read`, `write` e `close` já existiam e passaram a aceitar sockets.
+  Menos números para manter, e a mesma coisa que o Unix faz.
+- **Valores e layouts do Linux i386.** `AF_INET = 2`, `SOCK_DGRAM = 2`,
+  `SOL_SOCKET = 1`, `SO_BROADCAST = 6`, `SO_RCVTIMEO = 20`, `MSG_PEEK = 2`,
+  `MSG_DONTWAIT = 0x40`; `sockaddr_in` com 16 bytes e `timeval` com 8.
+  Algum valor tinha de ser escolhido, e estes não custam nada: código
+  portado que grava os números funciona, e a camada de compatibilidade com o
+  Linux ([etapa 7](compatibilidade.md)) repassa tudo sem traduzir.
+- **Erros do PeachOS, no retorno.** Os códigos são os de `errno.h` (novos:
+  28–38), não os do Linux, e voltam negativos no próprio retorno, como em
+  toda a libpeach. A camada POSIX para código portado (etapa 5) converte em
+  `-1` + `errno` num lugar só.
+- **Opções:** `SO_BROADCAST` e `SO_RCVTIMEO`. Outras entram quando alguém
+  precisar (`-ENOPROTOOPT` até lá; acrescentar não quebra ninguém).
+- **Flags:** `MSG_PEEK` e `MSG_DONTWAIT`. Flag desconhecida é **recusada**
+  (`-EINVARG`), não ignorada: assim, dar significado a ela depois não muda
+  o comportamento de um programa que já existe.
+- **`SYS_NETINFO`** (`struct peachos_netinfo`, 80 bytes): nome da
+  interface (`eth0`), driver, MAC, link, a configuração do DHCP e os
+  contadores de pacotes. É o que o `ifconfig` mostra e o que o cliente DNS
+  da etapa 4e vai consultar.
+- **Semântica do UDP do Unix:** porta efêmera automática (49152–65535),
+  `connect` que filtra, um datagrama por leitura (o resto se perde),
+  broadcast só com `SO_BROADCAST`, 1472 bytes no máximo (sem fragmentar). A
+  lista completa e o porquê de cada item estão em
+  [sockets](../conceitos/10-sockets.md#104-a-semântica-do-udp).
+
+Fica de **mão dupla** (muda sem quebrar programas): o tamanho da fila de
+cada socket (8 datagramas), o máximo de sockets (16), a ordem em que as
+portas efêmeras são escolhidas.
 
 ### R2 — Origens remotas são URLs
 
@@ -101,12 +142,25 @@ DHCP por padrão (o QEMU entrega `10.0.2.15`, gateway `10.0.2.2`, DNS
 `10.0.2.3`). Endereço fixo, se um dia fizer falta, vem num arquivo de
 configuração. É de mão dupla.
 
+### R6 — Loopback
+
+`127.0.0.0/8` e o próprio IP são entregues localmente, sem passar pela placa,
+e funcionam até sem placa (a interface `lo` do Linux).
+
+- **Por que é de mão única:** programas passam a contar com isso (um
+  servidor local, um teste que fala consigo mesmo). Tirar depois quebraria
+  esses programas.
+- **Por que agora, na 4b:** é o que permite testar os sockets dentro do
+  PeachOS sem depender do computador em volta. O `selftest sockets` inteiro
+  roda pelo `127.0.0.1`, com ou sem placa.
+- `127.x.x.x` vindo do cabo é descartado (RFC 1122).
+
 ## 4. Etapas
 
 | Etapa | Entrega | Decisões |
 |---|---|---|
 | **4a** | PCI; driver e1000; Ethernet, ARP, IPv4, ICMP (responde ping), UDP; DHCP no boot ✅ | R5 |
-| **4b** | sockets UDP (syscalls, libpeach) | R1 |
+| **4b** | sockets UDP (syscalls, libpeach), loopback, `ifconfig`, programa `udp` ✅ | R1, R6 |
 | **4c** | cliente TFTP; `origin = tftp://` no `pkg`; o QEMU serve o `build/repo` | R2 |
 | **4d** | ed25519 (verificação em C, assinatura no build), `INDEX.SIG`, `KEYS/` | R3 |
 | **4e** | TCP, DNS, cliente HTTP; `origin = http://` | R1, R2 |

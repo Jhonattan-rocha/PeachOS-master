@@ -1,8 +1,9 @@
 # 9. Rede: da placa ao DHCP
 
 > As decisões de longo prazo (sockets, origens remotas, assinatura) estão no
-> [desenho da rede](../design/rede.md). Este documento explica o que já está
-> implementado (etapa 4a).
+> [desenho da rede](../design/rede.md). Este documento explica a pilha do
+> kernel (etapa 4a, com o loopback da 4b); o que os programas usam por cima
+> dela está em [sockets](10-sockets.md).
 
 ```
   [ok] PCI: 6 dispositivo(s)
@@ -112,9 +113,13 @@ O IP diz **para quem** vai o pacote; o Ethernet só entrega para um **MAC**. O
 - **Fragmentos** são descartados: quem fala com o PeachOS manda pacotes que
   cabem num quadro (até 1500 bytes de IP).
 - **ICMP**: o PeachOS responde **ping** (eco) endereçado a ele.
-- **UDP**: o datagrama vai para quem registrou a porta (`net_udp_bind`).
-  Hoje só o DHCP (porta 68); os sockets da etapa 4b vão usar o mesmo
-  mecanismo.
+- **UDP**: o datagrama vai para quem registrou a porta (`net_udp_bind`,
+  com um ponteiro de contexto): o DHCP (porta 68) e cada socket com porta
+  ([sockets](10-sockets.md)). O tratador recebe também o IP de destino,
+  que o socket usa para filtrar.
+- **Loopback**: o que vai para `127.0.0.0/8` ou para o nosso próprio IP não
+  sai pela placa; volta para a entrada do IPv4 (funciona até sem placa).
+  `127.x.x.x` vindo do cabo é descartado: só pode ser falsificado.
 
 ## 9.6 DHCP: como a máquina descobre o próprio endereço
 
@@ -170,7 +175,9 @@ pela cascata (a IRQ 2 do mestre), que o `pic_init` já deixa liberada (veja
 | `tests/unit/test_net.c` | a pilha sobre uma placa de mentira: o DISCOVER byte a byte, a troca completa, xid errado, quadro corrompido, NAK, espera pelo link, retransmissão, ARP (pedido, resposta, pendente, expiração), ping, quadros que devem ser ignorados (outro MAC, outro IP, cortados, fragmentos, checksum errado, UDP maior que o pacote) |
 | `rede_dhcp_e_arp` | o boot no QEMU com o tráfego gravado: a troca de DHCP, o ARP do gateway, todos os checksums |
 | `rede_sem_servidor_dhcp` | placa num hub sem ninguém: o aviso no boot e os intervalos de 1, 2 e 4 s |
-| `sem_placa_de_rede` | `-nic none`: o aviso, e o resto funciona |
+| `sem_placa_de_rede` | `-nic none`: o aviso, e o resto funciona (inclusive o loopback) |
 
 Mutação: 19 mutantes da pilha (checksum, filtros, rota, DHCP, ARP), todos
-pegos pelo teste unitário.
+pegos pelo teste unitário. Os testes do que a 4b acrescentou (loopback,
+contadores, origem explícita) e os mutantes dela estão em
+[sockets](10-sockets.md#109-testes).

@@ -376,6 +376,35 @@ em `task->registers`. Quando a tarefa volta, `task_return`
 (`src/task/task.asm`) monta um frame novo de `iretd` a partir desses
 registradores.
 
+### 9.4 Reinício com prazo (`recvfrom`)
+
+O `recvfrom` espera um datagrama, mas com `SO_RCVTIMEO` só até um prazo.
+São duas coisas que podem acordar a tarefa: o datagrama chegar (a placa
+interrompe, a pilha entrega ao socket, `socket_wakeup` desbloqueia) ou o
+timer ver o prazo vencido. Nos dois casos a syscall **roda de novo** desde o
+começo, como no teclado.
+
+O cuidado é o prazo não recomeçar a cada volta. Se a syscall calculasse
+"agora + 200 ms" toda vez que roda, nunca venceria. Por isso o socket guarda
+quem está esperando e até quando:
+
+```c
+/* src/isr80h/net.c */
+if (s->waiter != task) {               /* primeira vez: marca o prazo */
+    s->waiter = task;
+    s->deadline = now + ms_to_ticks(s->recv_timeout_ms);
+} else if (prazo vencido) {            /* uma volta, e o prazo passou */
+    s->waiter = NULL;
+    return -EAGAIN;
+}
+isr80h_block_and_restart_until(task, WAIT_SOCKET, s->deadline);
+```
+
+Qualquer saída da syscall (dado, erro ou prazo) limpa o `waiter`, e a
+próxima chamada começa um prazo novo. Um mutante que tira o `if (s->waiter
+!= task)` faz o `selftest sockets` travar: é assim que se sabe que o teste
+cobre isso.
+
 ---
 
 ## 10. Como era no código original
@@ -486,6 +515,14 @@ Fonte da verdade: `include/peachos/syscall.h`.
 | 32 | `SYS_RENAME` | `from, to` | 0 (renomeia ou move no mesmo disco) |
 | 33 | `SYS_UNAME` | `struct peachos_uname*` | 0 (sistema, versão, arquitetura, ABI, nº de syscalls) |
 | 34 | `SYS_DISKINFO` | `index, struct peachos_diskinfo*` | 0, ou `-ENODEV` se o disco `index:/` não existe |
+| 35 | `SYS_SOCKET` | `family, type, protocol` | fd ([sockets](10-sockets.md)) |
+| 36 | `SYS_BIND` | `fd, struct peachos_sockaddr_in*, len` | 0 |
+| 37 | `SYS_CONNECT` | `fd, struct peachos_sockaddr_in*, len` | 0 (`AF_UNSPEC` desfaz) |
+| 38 | `SYS_SENDTO` | `fd, buf, n, flags, to, to_len` | bytes enviados |
+| 39 | `SYS_RECVFROM` | `fd, buf, n, flags, from, from_len*` | bytes recebidos; `-EAGAIN` se nada chegou a tempo |
+| 40 | `SYS_SETSOCKOPT` | `fd, level, option, value, len` | 0 (`SO_BROADCAST`, `SO_RCVTIMEO`) |
+| 41 | `SYS_GETSOCKNAME` | `fd, struct peachos_sockaddr_in*, len*` | 0 |
+| 42 | `SYS_NETINFO` | `index, struct peachos_netinfo*` | 0, ou `-ENODEV` se não há a placa `index` |
 
 **ABI v1 congelada.** Esta tabela só cresce para baixo. Números, argumentos e
 structs existentes não mudam (`PEACHOS_ABI_VERSION` em `syscall.h`). Um
@@ -496,7 +533,9 @@ A `SYS_DISKINFO` foi a primeira acrescentada depois do congelamento, e
 mostra a regra funcionando: número novo no fim, struct nova
 (`peachos_diskinfo`), nenhuma mudança no que já existia. Um programa antigo
 continua rodando; um programa novo num kernel antigo vê `syscall_count = 34`
-e sabe que ela não existe.
+e sabe que ela não existe. As de socket (35–42) vieram do mesmo jeito, com
+as structs num cabeçalho próprio (`include/peachos/socket.h`) e códigos de
+erro novos no fim de `errno.h` (28–38).
 
 Os fds 0, 1 e 2 de todo processo são o console: ler do 0 lê o teclado
 (bloqueando), escrever no 1 ou no 2 escreve na tela e na serial.
