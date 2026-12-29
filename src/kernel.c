@@ -13,6 +13,8 @@
 #include "memory/heap/kheap.h"
 #include "memory/paging/paging.h"
 #include "disk/ata.h"
+#include "drivers/pci.h"
+#include "net/e1000.h"
 #include "disk/disk.h"
 #include "fs/file.h"
 #include "isr80h/isr80h.h"
@@ -84,6 +86,78 @@ static void boot_disk(const struct disk* disk)
     }
 }
 
+#define NET_BOOT_WAIT_MS 3000
+
+/* Dorme (sti; hlt) até @p done ou o prazo; as IRQs da placa e do timer
+ * fazem a pilha de rede andar enquanto isso. */
+static bool wait_until(bool (*done)(void), uint32_t timeout_ms)
+{
+    uint32_t deadline = pit_uptime_ms() + timeout_ms;
+    while (!done() && (int32_t)(pit_uptime_ms() - deadline) < 0)
+    {
+        __asm__ volatile("sti\n\thlt\n\tcli" ::: "memory");
+    }
+    return done();
+}
+
+static bool net_configured(void)
+{
+    return net_config()->configured;
+}
+
+static bool gateway_known(void)
+{
+    uint8_t mac[ETH_ALEN];
+    return arp_lookup(net_config()->gateway, mac);
+}
+
+/* PCI, a placa de rede e o DHCP. Sem placa ou sem DHCP, o boot segue. */
+static void boot_network(void)
+{
+    kprintf_color(VGA_COLOR(VGA_LIGHT_GREEN, VGA_BLACK), "  [ok] ");
+    kprintf("PCI: %d dispositivo(s)\n", pci_init());
+
+    if (e1000_init() < 0)
+    {
+        kprintf_color(VGA_COLOR(VGA_YELLOW, VGA_BLACK), "  [aviso] ");
+        kprintf("rede: nenhuma placa e1000\n");
+        return;
+    }
+    const struct pci_device* card = e1000_pci();
+    char mac[18];
+    net_format_mac(net_device()->mac, mac);
+    kprintf_color(VGA_COLOR(VGA_LIGHT_GREEN, VGA_BLACK), "  [ok] ");
+    kprintf("rede: e1000 %s (PCI %02x:%02x.%u, IRQ %u)\n", mac, card->bus, card->slot, card->func,
+            card->irq);
+
+    if (!wait_until(net_configured, NET_BOOT_WAIT_MS))
+    {
+        kprintf_color(VGA_COLOR(VGA_YELLOW, VGA_BLACK), "  [aviso] ");
+        kprintf("rede: nenhum servidor DHCP respondeu; continuo tentando\n");
+        net_announce_when_configured(true);
+        return;
+    }
+    const struct net_config* c = net_config();
+    char ip[16], gateway[16], dns[16], gateway_mac[18];
+    const char* gateway_where = "sem resposta ao ARP";
+    net_format_ip(c->ip, ip);
+    net_format_ip(c->gateway, gateway);
+    net_format_ip(c->dns, dns);
+    if (c->gateway)
+    {
+        arp_request(c->gateway);
+        uint8_t m[ETH_ALEN];
+        if (wait_until(gateway_known, 1000) && arp_lookup(c->gateway, m))
+        {
+            net_format_mac(m, gateway_mac);
+            gateway_where = gateway_mac;
+        }
+    }
+    kprintf_color(VGA_COLOR(VGA_LIGHT_GREEN, VGA_BLACK), "  [ok] ");
+    kprintf("rede: %s/%d, gateway %s (%s), DNS %s (DHCP)\n", ip, net_prefix_length(c->netmask), gateway,
+            gateway_where, dns);
+}
+
 void kernel_main(void)
 {
     /* GDT e TSS primeiro: tudo depois depende dos seletores certos. */
@@ -140,6 +214,7 @@ void kernel_main(void)
     boot_step("paginacao");
 
     isr80h_register_commands();
+    boot_network();
     keyboard_init();
     boot_step(serial_present() ? "teclado e serial (COM1)" : "teclado");
 

@@ -122,8 +122,9 @@ IRQ 0–7  (mestre)  → vetores 0x20–0x27
 IRQ 8–15 (escravo) → vetores 0x28–0x2F
 ```
 
-Todas começam **mascaradas** e cada driver libera a sua: timer (0),
-teclado (1), cascata (2) e COM1 (4). Ao final do tratamento é preciso enviar
+Todas começam **mascaradas**, menos a cascata (2), e cada driver libera a
+sua: timer (0), teclado (1), COM1 (4) e a placa de rede (a 11, no escravo,
+que a BIOS escolhe; veja [rede](09-rede.md)). Ao final do tratamento é preciso enviar
 **EOI** (*end of interrupt*), senão o PIC não entrega mais IRQs. Para IRQs do
 escravo, o EOI vai para os dois chips.
 

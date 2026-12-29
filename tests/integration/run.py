@@ -21,6 +21,7 @@ import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import pcap  # noqa: E402
 from peachos_vm import PeachVM, VMError  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,13 +29,16 @@ ROOT = Path(__file__).resolve().parents[2]
 TESTS = []
 
 
-def test(fn=None, *, qemu_args: tuple[str, ...] = (), disks: dict | None = None):
+def test(fn=None, *, qemu_args: tuple[str, ...] = (), disks: dict | None = None,
+         net: str = "user", capture: bool = False):
     """Registra um teste. `qemu_args` muda a máquina virtual; `disks` liga
     discos extras por posição IDE: o nome de uma imagem do build
     ("disk1.img") ou uma função que fabrica a imagem."""
     def register(f):
         f.qemu_args = list(qemu_args)
         f.disks = dict(disks or {})
+        f.net = net
+        f.capture = capture
         TESTS.append(f)
         return f
     return register(fn) if fn else register
@@ -418,6 +422,64 @@ def discos_sem_volume_valido(vm: PeachVM) -> None:
     contains(vm.run("ls 0:/"), "BIN")
 
 
+GUEST_MAC = "52:54:00:12:34:56"   # o MAC padrão do e1000 do QEMU
+SLIRP_MAC = "52:55:0a:00:02:02"   # o "gateway" da rede user do QEMU
+
+
+@test(capture=True)
+def rede_dhcp_e_arp(vm: PeachVM) -> None:
+    """A placa (e1000), o DHCP e o ARP de verdade, contra a rede do QEMU. O
+    tráfego gravado em pcap é conferido aqui, com checksums calculados em
+    Python, independentes dos do kernel."""
+    contains(vm.output, "[ok] PCI:", f"[ok] rede: e1000 {GUEST_MAC} (PCI 00:03.0, IRQ 11)",
+             "[ok] rede: 10.0.2.15/24, gateway 10.0.2.2 (52:55:0a:00:02:02), DNS 10.0.2.3 (DHCP)")
+    contains(vm.run("echo vivo"), "vivo")
+    desliga_e_confere_disco(vm)
+
+    packets = pcap.read(vm.pcap)
+    expect(all(p.checksums_ok for p in packets), "checksum errado num pacote")
+    dhcp = [p for p in packets if p.kind == "dhcp"]
+    ours = [p for p in dhcp if p.src_mac == GUEST_MAC]
+    expect(ours and all(p.fields["op"] == 1 and p.fields["chaddr"] == GUEST_MAC for p in ours),
+           "o PeachOS deveria mandar BOOTREQUESTs com o próprio MAC")
+    expect(ours[0].fields["type"] == 1 and ours[-1].fields["type"] == 3, "DISCOVER... depois REQUEST")
+    expect(len({p.fields["xid"] for p in dhcp}) == 1, "uma transação só (o mesmo xid)")
+    request = ours[-1]
+    expect(request.fields["options"][50] == bytes([10, 0, 2, 15]), "REQUEST pede o IP oferecido")
+    expect(request.fields["options"][54] == bytes([10, 0, 2, 2]), "REQUEST nomeia o servidor")
+    expect(any(p.fields["type"] == 5 and p.fields["yiaddr"] == "10.0.2.15" for p in dhcp), "ACK")
+
+    arp = [p for p in packets if p.kind == "arp"]
+    asked = [p for p in arp if p.src_mac == GUEST_MAC and p.fields["oper"] == 1]
+    expect(asked and asked[0].fields["spa"] == "10.0.2.15" and asked[0].fields["tpa"] == "10.0.2.2",
+           "ARP: quem tem 10.0.2.2? responda a 10.0.2.15")
+    expect(any(p.src_mac == SLIRP_MAC and p.fields["oper"] == 2 for p in arp), "resposta do ARP")
+    expect(packets.index(request) < packets.index(asked[0]), "o ARP vem depois do DHCP")
+
+
+@test(net="isolada", capture=True)
+def rede_sem_servidor_dhcp(vm: PeachVM) -> None:
+    """Uma placa num hub sem mais ninguém: o boot espera 3 s, avisa e segue;
+    o DHCP continua tentando em segundo plano, com espera dobrando."""
+    contains(vm.output, "[aviso] rede: nenhum servidor DHCP respondeu; continuo tentando")
+    contains(vm.run("hello"), "Ola do PeachOS")
+    time.sleep(6)
+    vm.poweroff()
+    discovers = [p for p in pcap.read(vm.pcap) if p.kind == "dhcp"]
+    expect(len(discovers) >= 4 and all(p.fields["type"] == 1 for p in discovers),
+           f"esperava 4+ DISCOVERs, vieram {len(discovers)}")
+    gaps = [b.time - a.time for a, b in zip(discovers, discovers[1:])][:3]
+    for gap, expected in zip(gaps, (1, 2, 4)):
+        expect(abs(gap - expected) < 0.5, f"intervalos {gaps}, esperava 1, 2, 4 s")
+
+
+@test(net="none")
+def sem_placa_de_rede(vm: PeachVM) -> None:
+    """Sem placa, o boot avisa e o resto funciona."""
+    contains(vm.output, "[aviso] rede: nenhuma placa e1000")
+    contains(vm.run("hello"), "Ola do PeachOS")
+
+
 @test
 def pkg_sistema_instalado(vm: PeachVM) -> None:
     """O disco foi montado pelo pkg no Linux (--root): no PeachOS, o banco já
@@ -614,7 +676,7 @@ def main() -> int:
     for fn in selected:
         began = time.monotonic()
         disks = {i: args.image.parent / d if isinstance(d, str) else d for i, d in fn.disks.items()}
-        vm = PeachVM(args.image, extra_args=fn.qemu_args, disks=disks)
+        vm = PeachVM(args.image, extra_args=fn.qemu_args, disks=disks, net=fn.net, capture=fn.capture)
         try:
             vm.boot()
             fn(vm)

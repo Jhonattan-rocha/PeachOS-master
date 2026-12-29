@@ -64,13 +64,15 @@ src/                     kernel
   cpu/                   CPUID, CR0/CR4, FPU/SSE por processo
   console/               saída de texto (tela + serial)
   video/                 terminal VGA
-  drivers/               PIC, PIT, serial, RTC, energia
+  drivers/               PIC, PIT, serial, RTC, energia, PCI
   gdt/ idt/              tabelas de descritores e interrupções
   memory/                heap e paginação
   task/                  tarefas, processos, escalonador, uaccess
   isr80h/                chamadas de sistema
   fs/                    VFS, path parser, FAT16
   disk/                  ATA PIO (ata.c: os 4 discos IDE) + tabela de discos e cache
+  net/                   rede: e1000.c (driver), net.c (Ethernet, IPv4, ICMP, UDP),
+                         arp.c, dhcp.c
   keyboard/              teclado PS/2
   loader/                carregador ELF
 
@@ -117,6 +119,8 @@ cada push, na mesma imagem Docker.
 - **Serial**: toda saída do kernel também vai para a COM1. Com `./peach run`,
   ela fica em `build/serial.log`, útil quando a tela trava.
 - **QEMU**: `./peach make run QEMU_EXTRA="-d int,cpu_reset -D build/qemu.log"`
+- **Rede**: `./peach make run PCAP=build/rede.pcap` grava todo quadro da placa
+  num pcap, que abre no Wireshark (veja [rede](conceitos/09-rede.md#97-vendo-os-pacotes)).
   registra cada interrupção e reset; é o que resolve *triple faults*.
 - **`panic`** mostra a mensagem e encerra o QEMU com código 3 (via
   `isa-debug-exit`), então os testes detectam na hora.

@@ -34,10 +34,15 @@ class VMError(AssertionError):
 class PeachVM:
     def __init__(self, image: Path, qemu: str = "qemu-system-i386", keep_image: bool = False,
                  extra_args: list[str] | None = None,
-                 disks: dict[int, Path | Callable[[Path], None]] | None = None):
+                 disks: dict[int, Path | Callable[[Path], None]] | None = None,
+                 net: str = "user", capture: bool = False):
         """disks: discos extras por posição IDE (1 = primário escravo, 2 e 3 =
         secundário mestre/escravo). Cada um é uma imagem a copiar ou uma
-        função que fabrica a imagem no caminho recebido."""
+        função que fabrica a imagem no caminho recebido.
+
+        net: "user" (e1000 na rede do QEMU, com DHCP), "isolada" (e1000
+        num hub sem mais ninguém: ninguém responde) ou "none" (sem placa).
+        capture: grava o tráfego da placa em self.pcap."""
         self.workdir = Path(tempfile.mkdtemp(prefix="peachos-test-"))
         self.image = self.workdir / "os.img"
         shutil.copy(image, self.image)       # cada sessão escreve na sua cópia
@@ -51,6 +56,14 @@ class PeachVM:
                 shutil.copy(source, copy)
             self.disks[index] = copy
             drives += ["-drive", f"file={copy},format=raw,if=ide,index={index}"]
+        self.pcap = self.workdir / "rede.pcap"
+        if net == "none":
+            network = ["-nic", "none"]
+        else:
+            backend = "user,id=rede" if net == "user" else "hubport,id=rede,hubid=0"
+            network = ["-netdev", backend, "-device", "e1000,netdev=rede"]
+            if capture:
+                network += ["-object", f"filter-dump,id=captura,netdev=rede,file={self.pcap}"]
         self.keep_image = keep_image
         self.raw = ""                         # tudo que a serial mandou
         self.output = ""                      # o mesmo, sem sequências ANSI
@@ -59,7 +72,7 @@ class PeachVM:
              "-drive", f"file={self.image},format=raw,if=ide,index=0",
              "-display", "none", "-serial", "stdio", "-monitor", "none",
              "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot",
-             *drives, *(extra_args or [])],
+             *drives, *network, *(extra_args or [])],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         os.set_blocking(self.proc.stdout.fileno(), False)

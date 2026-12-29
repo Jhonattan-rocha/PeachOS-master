@@ -275,8 +275,13 @@ $(foreach p,$(PROGRAMS),$(eval $(call PROGRAM_RULES,$(p))))
 # e nos testes). -no-reboot: um triple fault encerra em vez de reiniciar.
 # QEMU_EXTRA: flags adicionais, ex.: QEMU_EXTRA="-d int,cpu_reset -D build/qemu.log"
 QEMU_EXTRA ?=
+# Rede: um e1000 com a rede "user" do QEMU (NAT, DHCP em 10.0.2.2).
+# PCAP=build/rede.pcap grava todo o tráfego da placa (abre no Wireshark).
+PCAP ?=
+QEMU_NET   := -netdev user,id=rede -device e1000,netdev=rede \
+              $(if $(PCAP),-object filter-dump,id=captura,netdev=rede,file=$(PCAP))
 QEMU_FLAGS := -m 128M -drive file=$(OS_IMG),format=raw,if=ide,index=0 \
-              -drive file=$(DISK1_IMG),format=raw,if=ide,index=1 \
+              -drive file=$(DISK1_IMG),format=raw,if=ide,index=1 $(QEMU_NET) \
               -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot $(QEMU_EXTRA)
 
 run: $(OS_IMG) $(DISK1_IMG)

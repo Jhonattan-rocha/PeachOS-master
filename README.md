@@ -75,6 +75,8 @@ No PeachOS, digite `help`. Para sair, `poweroff`.
   morre sozinho, com a causa explicada.
 - **Discos**: detecção dos discos ATA nas quatro posições IDE (o `./peach
   run` liga dois: `0:/` e `1:/`), cache de setores, limites conferidos.
+- **Rede**: PCI, driver do e1000, Ethernet, ARP, IPv4, ICMP (responde ping),
+  UDP e DHCP: o sistema pega endereço sozinho no boot.
 - **Arquivos**: VFS + FAT16 com nomes longos (VFAT, UTF-8), leitura,
   escrita, `append`, `mkdir`, `rm` e `mv` em qualquer nível, diretório atual
   e caminhos relativos, datas pelo relógio CMOS. O resultado passa no
@@ -115,22 +117,24 @@ Tudo em [`docs/`](docs/README.md):
 ## Qualidade
 
 - Compila com `-Wall -Wextra -Werror` (e mais) em `-O2`, sem nenhum aviso.
-- **1987 verificações unitárias**: o código do kernel, da libpeach e da
+- **2089 verificações unitárias**: o código do kernel, da libpeach e da
   libpkg roda no Linux em 32 bits sob AddressSanitizer e UBSan (heap,
   `malloc`, strings, `printf`, caminhos, ELF, terminal ANSI, FAT16, a camada
-  de disco sobre discos ATA de mentira, versões, SHA-256, manifesto, tar,
+  de disco sobre discos ATA de mentira, a pilha de rede sobre uma placa de
+  mentira, versões, SHA-256, manifesto, tar,
   banco de pacotes, instalação, atualização e remoção, repositórios e
   resolução de dependências). O driver FAT16 é testado contra imagens do
   `mkfs.fat` e conferido por `fsck.fat` e `mtools`; a instalação e a
   atualização são derrubadas por uma queda de energia simulada em **cada**
   passo, e os testes são validados por mutação (estragar o código de
   propósito precisa fazer algum teste falhar).
-- **29 testes de integração**: o sistema boota no QEMU e é operado pela
+- **32 testes de integração**: o sistema boota no QEMU e é operado pela
   serial, cobrindo arquivos, nomes longos, `mv`/`cp`, edição de linha,
   discos em todas as posições IDE (inclusive sem volume ou com volume
   cortado), processos, falhas, `Ctrl+C`, vazamento de memória, testes
   internos (`selftest`), FPU/SSE com dois processos disputando os
-  registradores (e numa CPU sem FXSAVE), o `pkg` instalando do repositório
+  registradores (e numa CPU sem FXSAVE), a rede (DHCP e ARP conferidos no
+  tráfego gravado, e sem servidor ou sem placa), o `pkg` instalando do repositório
   com dependências, atualizando (até a si mesmo), removendo e se
   recuperando de queda de energia, e a consistência dos discos depois de
   desligar.

@@ -6,6 +6,7 @@
 #include "drivers/pic.h"
 #include "drivers/pit.h"
 #include "isr80h/isr80h.h"
+#include "net/net.h"
 #include "task/task.h"
 #include "task/process.h"
 #include "lib/string.h"
@@ -112,6 +113,7 @@ static void idt_clock(struct interrupt_frame* frame)
 {
     pit_tick();
     task_wake_sleepers();
+    net_tick(pit_uptime_ms());   /* retransmissões do DHCP, ARPs pendentes */
 
     /* Preempção: só trocamos de tarefa se um programa foi interrompido.
      * Se o kernel estava ocioso (hlt), o laço de espera cuida disso. */
