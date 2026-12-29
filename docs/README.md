@@ -13,7 +13,8 @@ Leia na ordem; cada um assume os anteriores.
 | 5 | [**Syscalls**](conceitos/05-syscalls.md) | uma chamada `open` seguida byte a byte, `copy_to_user`, como criar uma syscall |
 | 6 | [Sistema de arquivos](conceitos/06-sistema-de-arquivos.md) | VFS, caminhos, FAT16 por dentro, cache de disco |
 | 7 | [Programas](conceitos/07-programas.md) | ELF, `crt0`, libpeach, como escrever um programa novo |
-| 8 | [Pacotes](conceitos/08-pacotes.md) | formato `.pkg`, versões, banco de instalados, instalar/remover, o diário contra queda de energia, como o disco é montado |
+| 8 | [Pacotes](conceitos/08-pacotes.md) | formato `.pkg`, versões, banco de instalados, instalar/atualizar/remover, o diário contra queda de energia, repositórios, como o disco é montado |
+| 9 | [Rede](conceitos/09-rede.md) | PCI, o driver do e1000 (anéis, DMA), Ethernet, ARP, IPv4, UDP, DHCP, como ver os pacotes |
 
 ## Bugs
 
@@ -27,7 +28,17 @@ Leia na ordem; cada um assume os anteriores.
 
 - [Gerenciador de pacotes](design/gerenciador-de-pacotes.md) — o que precisa
   ser decidido agora para não travar a evolução: formato do pacote, versões,
-  banco de instalados, hierarquia de diretórios, ABI.
+  banco de instalados, hierarquia de diretórios, ABI, repositórios (D1–D11).
+- [Rede e repositórios remotos](design/rede.md) — sockets, origens remotas,
+  índice assinado, repositório na nuvem (R1–R5).
+- [Outras fontes e formatos](design/compatibilidade.md) — dá para usar
+  pacotes do Debian ou do Alpine? Portar, converter ou compatibilidade com o
+  Linux.
+
+## História
+
+- [Histórico](HISTORICO.md) — o que foi feito, quando e por quê, etapa por
+  etapa.
 
 ## Desenvolvimento
 

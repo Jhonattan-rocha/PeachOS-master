@@ -121,23 +121,22 @@ Tudo em [`docs/`](docs/README.md):
   libpkg roda no Linux em 32 bits sob AddressSanitizer e UBSan (heap,
   `malloc`, strings, `printf`, caminhos, ELF, terminal ANSI, FAT16, a camada
   de disco sobre discos ATA de mentira, a pilha de rede sobre uma placa de
-  mentira, versões, SHA-256, manifesto, tar,
-  banco de pacotes, instalação, atualização e remoção, repositórios e
-  resolução de dependências). O driver FAT16 é testado contra imagens do
-  `mkfs.fat` e conferido por `fsck.fat` e `mtools`; a instalação e a
-  atualização são derrubadas por uma queda de energia simulada em **cada**
-  passo, e os testes são validados por mutação (estragar o código de
-  propósito precisa fazer algum teste falhar).
+  mentira, versões, SHA-256, manifesto, tar, banco de pacotes, instalação,
+  atualização e remoção, repositórios e resolução de dependências). O
+  driver FAT16 é testado contra imagens do `mkfs.fat` e conferido por
+  `fsck.fat` e `mtools`; a instalação e a atualização são derrubadas por uma
+  queda de energia simulada em **cada** passo, e os testes são validados por
+  mutação (estragar o código de propósito precisa fazer algum teste falhar).
 - **32 testes de integração**: o sistema boota no QEMU e é operado pela
   serial, cobrindo arquivos, nomes longos, `mv`/`cp`, edição de linha,
   discos em todas as posições IDE (inclusive sem volume ou com volume
   cortado), processos, falhas, `Ctrl+C`, vazamento de memória, testes
   internos (`selftest`), FPU/SSE com dois processos disputando os
   registradores (e numa CPU sem FXSAVE), a rede (DHCP e ARP conferidos no
-  tráfego gravado, e sem servidor ou sem placa), o `pkg` instalando do repositório
-  com dependências, atualizando (até a si mesmo), removendo e se
-  recuperando de queda de energia, e a consistência dos discos depois de
-  desligar.
+  tráfego gravado, e também sem servidor ou sem placa), o `pkg` instalando
+  do repositório com dependências, atualizando (até a si mesmo), removendo
+  e se recuperando de queda de energia, e a consistência dos discos depois
+  de desligar.
 - CI no GitHub Actions com a mesma imagem Docker.
 
 ## Licença

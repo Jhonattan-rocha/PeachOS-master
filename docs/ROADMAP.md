@@ -75,12 +75,21 @@ O desenho completo, com as decisões que precisam valer por muito tempo
 
 ## Etapa 4 — Rede
 
-- ⬜ **PCI**: enumerar dispositivos.
-- ⬜ **Driver de rede** (e1000, a placa padrão do QEMU).
-- ⬜ **Ethernet, ARP, IPv4, UDP, DHCP**.
-- ⬜ **TFTP**: o QEMU já traz um servidor TFTP (`-netdev user,tftp=...`), então
-  `pkg update` baixa o repositório do host.
-- ⬜ (futuro) **TCP + HTTP**.
+O desenho, com as decisões que ficam (sockets, origens remotas, assinatura,
+repositório na nuvem), está em [design/rede.md](design/rede.md).
+
+- ✅ **4a — A placa e o IP**: PCI; driver do e1000 (anéis de descritores,
+  DMA, IRQ); Ethernet, ARP, IPv4, ICMP (responde ping), UDP; DHCP no boot.
+  Veja [rede](conceitos/09-rede.md).
+- ⬜ **4b — Sockets UDP**: `socket`, `bind`, `sendto`, `recvfrom`, `close`
+  na ABI (decisão R1).
+- ⬜ **4c — TFTP**: `origin = tftp://10.0.2.2/REPO`; o QEMU serve o
+  `build/repo` com o servidor TFTP dele.
+- ⬜ **4d — Índice assinado**: ed25519, `INDEX.SIG`, `ETC/PKG/KEYS`
+  (decisão R3). Obrigatório antes de qualquer repositório remoto.
+- ⬜ **4e — TCP, DNS e HTTP**: `origin = http://...`.
+- ⬜ **4f — Repositório na nuvem**: os arquivos estáticos publicados (onde,
+  decide o dono do projeto).
 
 ## Etapa 5 — Rodar software de verdade
 
@@ -124,6 +133,18 @@ congelada (`include/peachos/`), e viram pacotes como qualquer outro.
 - ⬜ (avaliar) **Rust no kernel**, no estilo do Rust for Linux: uma
   `staticlib` `no_std` ligada ao kernel, começando pelo código que lê dados
   não confiáveis (carregador ELF, FAT, pilha de rede).
+
+## Etapa 7 — Compatibilidade com o Linux ("dobrar a meta")
+
+Rodar binários do Linux sem recompilar, como o Linuxulator do FreeBSD e o
+WSL1. A análise, com os outros caminhos (portar e converter), está em
+[design/compatibilidade.md](design/compatibilidade.md).
+
+- ⬜ Um sistema de arquivos com links simbólicos, dono e permissões (ext2).
+- ⬜ A tabela de syscalls do Linux i386 para ELFs do Linux.
+- ⬜ **Marco:** o `busybox` estático do Alpine rodando sem modificação.
+- ⬜ Carregador dinâmico (`PT_INTERP`) e a musl do Alpine: os pacotes do
+  Alpine.
 
 ## Robustez do kernel (ao longo do caminho)
 
