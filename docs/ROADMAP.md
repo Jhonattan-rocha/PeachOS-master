@@ -66,8 +66,10 @@ O desenho completo, com as decisões que precisam valer por muito tempo
   com as dependências primeiro, conferido inteiro antes de baixar),
   `pkg search`; o primeiro pacote só do repositório (`frase`, que depende
   de `frase-dados`).
-- ⬜ **`pkg upgrade`**: trocar a versão instalada numa transação só (hoje é
-  `remove` + `install`), preservando a configuração.
+- ✅ **`pkg upgrade`**: troca a versão instalada numa transação só (com
+  diário), com a regra de configuração do pacman (`.pkgnew`), recusando o
+  que quebraria um instalado; pelos repositórios, o plano mistura
+  atualizações e dependências novas e é conferido pelo estado final.
 - ✅ **Diário de transações** (adiantado para a 2e).
 - ⬜ **Assinatura** do índice (ed25519).
 

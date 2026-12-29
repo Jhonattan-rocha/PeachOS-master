@@ -220,6 +220,9 @@ Antes do passo 4, uma queda não mudou nada fora do diário, e o próximo `pkg`
 descarta a preparação. Depois dele, o próximo `pkg` **termina** a
 instalação. Remover é simétrico: o ponto de confirmação é mover o registro do
 banco para `STAGE/remover-<nome>/`, que passa a dizer o que falta apagar.
+Atualizar é instalar com a cópia do registro antigo junto no diário
+(`STAGE/atualizar-<nome>/`): depois da confirmação, a versão nova entra, o
+que só a antiga tinha sai, e o registro é trocado.
 Detalhes e a tabela de recuperação em [08-pacotes](../conceitos/08-pacotes.md#87-queda-de-energia-o-diário).
 
 **Mudou na implementação.** O plano era a etapa 2 garantir só a ordem dos
@@ -356,7 +359,7 @@ devolver um nome longo, e a struct antiga tinha 13 bytes.
 | **2c** | `libpkg`: manifest, version, archive, sha256, db; testes no host ✅ | D1–D4, D6, D7 |
 | **2d** | receitas `package.info`; `pkg` no host; imagem montada pelo `pkg --root` ✅ | D5, D9 |
 | **2e** | `pkg` no PeachOS: `install ARQUIVO`, `remove`, `list`, `info`, `files`, `owns`, `check`, `verify` ✅ | D8 (com diário) |
-| **3** | disco de repositório ✅, índice, `update`, `install NOME`, `search`, dependências ✅; `upgrade` e assinatura ⬜ | D7, D11 |
+| **3** | disco de repositório, índice, `update`, `install NOME`, `search`, dependências, `upgrade` ✅; assinatura ⬜ | D7, D8, D11 |
 | **4** | origem TFTP pela rede | `source` |
 
 ## 7. Perguntas em aberto
@@ -370,6 +373,6 @@ devolver um nome longo, e a struct antiga tinha 13 bytes.
   exige um diário com vários pacotes.
 - **Scripts de instalação** (`.INSTALL`): úteis, mas exigem pensar em
   segurança. O membro fica reservado e o comportamento fica para depois.
-- **Atualizar o shell em uso:** o executável já está carregado na memória,
-  então trocar o arquivo é seguro. Falta decidir se o `pkg` avisa para
-  reiniciar o shell.
+- **Atualizar o shell em uso:** trocar o arquivo é seguro (o executável já
+  está na memória) e o `pkg` se atualiza enquanto roda (há teste de
+  integração). Falta decidir se o `pkg` avisa para reiniciar o shell.

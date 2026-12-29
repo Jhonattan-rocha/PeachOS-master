@@ -142,7 +142,7 @@ ponto de confirmação:
 `FORMAT` maior que o conhecido é recusado. Quando existir o formato 2, a
 migração entra em `pkg_db_open`.
 
-## 8.6 Instalar e remover
+## 8.6 Instalar, atualizar e remover
 
 **`pkg install ARQUIVO.pkg`** confere tudo **antes** de tocar no disco,
 nesta ordem:
@@ -178,6 +178,35 @@ arquivos no lugar e registra no banco (8.7).
   dono de `BIN/`, `ETC/`, `TMP/`...: eles nunca somem quando o último
   programa sai.
 
+**`pkg upgrade ARQUIVO.pkg`** troca a versão instalada pela do arquivo,
+numa transação só:
+
+- recusa versão igual ou mais antiga (voltar de versão só com `--force`, e
+  com aviso);
+- confere tudo o que a instalação confere (8.6) contra os instalados, menos
+  a própria versão que sai: os arquivos dela vão ser trocados, não são
+  conflito. Um caminho que muda de arquivo para diretório entre as versões é
+  recusado (remova e instale de novo);
+- **ninguém pode quebrar**: se um instalado dependia da versão antiga e a
+  nova não o satisfaz (`app` precisa de `libfoo<3.0`), a atualização é
+  recusada, a não ser com `--force`;
+- arquivos que a versão nova não tem mais são apagados (configuração
+  modificada vira `.pkgsave`, como na remoção), e diretórios que ficaram sem
+  dono e vazios também.
+
+**Configuração (`backup`) numa atualização**, a regra do pacman:
+
+| O usuário mudou o arquivo? | O pacote mudou o arquivo? | Resultado |
+|---|---|---|
+| não | — | troca pela versão nova, em silêncio |
+| sim | não | fica a do usuário |
+| sim | sim | fica a do usuário; a nova vai para `ARQUIVO.pkgnew`, com aviso |
+
+"Mudou" é comparar o SHA-256 do arquivo no disco com o do `FILES` da versão
+instalada, e o da versão nova com o da antiga. O `ETC/PKG/REPOS` é o exemplo
+real: o teste de integração acrescenta um repositório nele e depois atualiza
+o próprio `pkg`.
+
 **`pkg check [NOME]`** confere cada arquivo instalado contra o SHA-256 do
 banco e diz o que está **faltando**, **modificado** ou com o **tipo errado**.
 Configuração modificada aparece, mas não conta como problema.
@@ -204,6 +233,16 @@ pkg remove hello
   ├─ apaga cada arquivo (configuração modificada → .pkgsave)
   ├─ apaga os diretórios que ficaram vazios
   └─ apaga STAGE/remover-hello
+
+pkg upgrade cfg-3.pkg
+  ├─ confere (versão, dependentes, arquivos) nada mudou ainda
+  ├─ extrai para STAGE/.novo-cfg/           como na instalação, mais a cópia do
+  │                                         registro atual (ANTIGO-PKGINFO/FILES)
+  ├─ rename .novo-cfg → atualizar-cfg       ◄── PONTO DE CONFIRMAÇÃO
+  ├─ põe cada arquivo novo (configuração: a regra de 8.6)
+  ├─ apaga o que só a versão antiga tinha
+  ├─ troca o registro em LOCAL/cfg
+  └─ apaga STAGE/atualizar-cfg
 ```
 
 Toda execução do `pkg` olha o `STAGE/` antes de qualquer coisa:
@@ -213,6 +252,7 @@ Toda execução do `pkg` olha o `STAGE/` antes de qualquer coisa:
 | `.novo-hello/` | caiu **antes** de confirmar | apaga: é como se nada tivesse acontecido |
 | `instalar-hello/` | caiu **depois** de confirmar | termina: move o que ainda está lá e registra |
 | `remover-hello/` | caiu **depois** de confirmar | termina: apaga o que ainda existe |
+| `atualizar-cfg/` | caiu **depois** de confirmar | termina: põe o que ainda está lá, apaga o que saiu, troca o registro |
 
 Terminar funciona porque cada passo pode ser repetido sem estragar nada: um
 arquivo que já saiu do diário foi movido antes da queda e é pulado; um
@@ -307,22 +347,34 @@ inteiro** e só então troca a cópia em `SYNC/`. Um índice quebrado, ou de
 outro repositório, é recusado e a cópia antiga continua valendo. Um
 repositório fora do ar não impede os outros.
 
-**`pkg install NOME`**:
+**`pkg install NOME`** e **`pkg upgrade`**:
 
 1. **Plano.** O pacote e as dependências que faltam, dependências primeiro
    (busca em profundidade). Uma dependência já satisfeita por um instalado,
    ou por algo que já está no plano, não entra. Para cada uma, vale o
    primeiro repositório que a **satisfaz**: se o `base` tem `libfoo 2.0` e
    o `extra` tem a `3.0`, `libfoo>=3.0` pega a do `extra`. `pkg install sh`
-   aceita um pacote que forneça `sh`.
-2. **Conferência do plano inteiro, sem baixar nada**: arquitetura, ABI e
-   conflitos declarados (com os instalados, nos dois sentidos, e entre os
-   pacotes do plano). Dependência que nenhum repositório tem e ciclos
+   aceita um pacote que forneça `sh`. Se só uma versão **mais nova** de um
+   instalado satisfaz, ela entra no plano como **atualização**
+   (`plano: libfoo 2.0-1 -> 2.1-1, pede-novo 1.0-1`); se só uma mais
+   **antiga** satisfaria, o plano é recusado (voltar de versão nunca é
+   automático).
+
+   `pkg upgrade` sem nomes põe no plano, em ordem alfabética, todo instalado
+   que tem versão mais nova no primeiro repositório que o tem (com as
+   dependências novas que ela trouxer); `pkg upgrade NOME...`, só esses.
+2. **Conferência do estado final, sem baixar nada.** Com o plano aplicado:
+   arquitetura e ABI de cada pacote dele; as dependências dele satisfeitas;
+   nenhum conflito declarado (entre ele e os instalados, nos dois sentidos,
+   e dentro do plano); e **nenhum instalado que estava satisfeito deixa de
+   estar** (`o plano quebraria 'preso', que precisa de 'libfoo<2.1'`).
+   Dependência que nenhum repositório tem e ciclos
    (`ciclo-a -> ciclo-b -> ciclo-a`) também param aqui.
 3. **Baixar**: para `VAR/CACHE/PKG/`, com o SHA-256 e o tamanho conferidos
    contra o índice. Um pacote que já está no cache e confere não é baixado
    de novo; um que não confere é.
-4. **Instalar**, um por vez, cada um com a sua transação (8.6, 8.7).
+4. **Instalar ou atualizar**, um por vez, cada um com a sua transação
+   (8.6, 8.7).
 
 **`pkg search [TEXTO]`** procura no nome e na descrição e marca o que já
 está instalado. **`pkg info NOME`** de um pacote não instalado mostra o que
@@ -370,6 +422,9 @@ camada `os.h` reproduz no Linux a semântica do PeachOS onde elas diferem:
 | `pkg update` | atualiza os índices dos repositórios |
 | `pkg install NOME...` | instala dos repositórios, com as dependências |
 | `pkg install ARQUIVO.pkg [--force]` | instala um arquivo (`--force`: sobrescreve arquivo sem dono) |
+| `pkg upgrade` | atualiza tudo o que os repositórios têm mais novo |
+| `pkg upgrade NOME...` | atualiza esses pacotes (com o que a versão nova precisar) |
+| `pkg upgrade ARQUIVO.pkg [--force]` | atualiza a partir de um arquivo (`--force`: versão igual ou mais antiga) |
 | `pkg search [TEXTO]` | procura nos repositórios |
 | `pkg remove NOME [--force]` | remove (`--force`: mesmo essencial ou com dependentes) |
 | `pkg list` | os instalados, em ordem alfabética |
@@ -397,8 +452,10 @@ A saída é reproduzível: datas fixas, dono 0 e ordem alfabética.
 
 ## 8.12 Limitações conhecidas
 
-- **Sem `upgrade`**: instalar outra versão de um pacote instalado é recusado;
-  hoje é `remove` e depois `install`. É o próximo passo da etapa 3.
+- **Atualizar o `shell` em uso**: o arquivo é trocado, mas o shell que está
+  rodando continua com a versão antiga na memória até sair (`exit`, e o
+  kernel abre um novo). O próprio `pkg` se atualiza sem problema: o
+  carregador de ELF lê o programa inteiro e fecha o arquivo antes de rodar.
 - **Sem assinatura**: o índice garante que o pacote é o que o índice diz
   (SHA-256), mas nada garante quem escreveu o índice. O `INDEX.SIG`
   (ed25519) está reservado para quando os pacotes vierem pela rede.
